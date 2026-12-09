@@ -131,6 +131,7 @@
 
         .usage-notes { font-size: 10px; color: #999; margin-top: 12px; line-height: 1.5; text-align: center; }
         .panel-tabs { display: flex; gap: 6px; margin-top: 12px; border-top: 1px solid #eee; padding-top: 8px; }
+        .panel-tabs.credits-active { position: sticky; bottom: -40px; background: rgba(255, 255, 255, 0.95); padding: 6px 0; z-index: 10; }
         .panel-tab { flex: 1; padding: 4px 0; font-size: 11px; color: #888; background: #f7f7f7; border: 1px solid #e3e3e3; border-radius: 6px; cursor: pointer; }
         .panel-tab.active { background: #ececec; color: #555; font-weight: 700; }
         .credit-item { font-size: 11px; color: #666; line-height: 1.7; background: #fafafa; border: 1px solid #eee; border-radius: 8px; padding: 8px 10px; margin-top: 10px; text-align: left; }
@@ -351,6 +352,7 @@
             document.getElementById('tab-credits').style.display = name === 'credits' ? '' : 'none';
             document.getElementById('ptab-settings').classList.toggle('active', name === 'settings');
             document.getElementById('ptab-credits').classList.toggle('active', name === 'credits');
+            document.querySelector('.panel-tabs').classList.toggle('credits-active', name === 'credits');
         };
         window.togglePanel = () => {
             const panel = document.getElementById('ui-panel');
