@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>🪑お座りシミュレーター</title>
-    <meta name="description" content="2人の身長を入力して、身長差・体格差のあるお座りを比較できます。">
     <style>
         :root { --panel-width: 300px; }
         body { margin: 0; font-family: 'Helvetica Neue', Arial, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, sans-serif; background: #ffffff; overflow: hidden; }
@@ -131,7 +130,6 @@
 
         .usage-notes { font-size: 10px; color: #999; margin-top: 12px; line-height: 1.5; text-align: center; }
         .panel-tabs { display: flex; gap: 6px; margin-top: 12px; border-top: 1px solid #eee; padding-top: 8px; }
-        .panel-tabs.credits-active { position: sticky; bottom: -40px; background: rgba(255, 255, 255, 0.95); padding: 6px 0; z-index: 10; }
         .panel-tab { flex: 1; padding: 4px 0; font-size: 11px; color: #888; background: #f7f7f7; border: 1px solid #e3e3e3; border-radius: 6px; cursor: pointer; }
         .panel-tab.active { background: #ececec; color: #555; font-weight: 700; }
         .credit-item { font-size: 11px; color: #666; line-height: 1.7; background: #fafafa; border: 1px solid #eee; border-radius: 8px; padding: 8px 10px; margin-top: 10px; text-align: left; }
@@ -198,7 +196,7 @@
 
     <div id="ui-content">
         <div id="tab-settings">
-        <p class="app-description">身長差・体格差のあるお座りができます。</p>
+        <p class="app-description">椅子に座ったときの体格差をシミュレートします。</p>
 
         <div class="input-group group-a">
             <div class="section-header"><strong>A</strong></div>
@@ -353,7 +351,6 @@
             document.getElementById('tab-credits').style.display = name === 'credits' ? '' : 'none';
             document.getElementById('ptab-settings').classList.toggle('active', name === 'settings');
             document.getElementById('ptab-credits').classList.toggle('active', name === 'credits');
-            document.querySelector('.panel-tabs').classList.toggle('credits-active', name === 'credits');
         };
         setTimeout(() => ensurePianoSamples(), 800);
         document.addEventListener('pointerdown', () => {
@@ -1761,7 +1758,7 @@
         if (isPlayingMusic && audioCtx && personA && personB && document.getElementById('sittingMode').value === 'piano') {
             const rawSec = musicStarting ? 0 : audioCtx.currentTime - musicStartCtxTime;
             const beatPos = empSecToBeat(Math.min(rawSec + 0.075, EMP_TOTAL_SEC));
-            const beatPosDip = empSecToBeat(Math.min(rawSec + 0.040, EMP_TOTAL_SEC));
+            const beatPosDip = empSecToBeat(Math.min(rawSec + 0.025, EMP_TOTAL_SEC));
             updateOsuwariPianoKeys(beatPosDip, !musicStarting);
             personB.posePedalLeg(personB.position.x, personB.position.z,
                                  -CHAIR_HEIGHT - osuwariSeatOffset,
@@ -1916,44 +1913,5 @@
 
     init();
 </script>
-<script>
-(() => {
-  const KEY = 'taikakusa-profile-v1';
-  const SWAP_AB = false;
-  const keys = ['nameA','heightA','colorA','nameB','heightB','colorB'];
-  const elFor = key => {
-    const base = key.slice(0, -1);
-    let side = key.slice(-1);
-    if (SWAP_AB) side = side === 'A' ? 'B' : 'A';
-    const ids = [base + side, base + 'Input' + side,
-      side === 'A' ? {name:'nL',height:'hL',color:'cL'}[base]
-                   : {name:'nS',height:'hS',color:'cS'}[base]];
-    for (const id of ids) {
-      const el = document.getElementById(id);
-      if (el) return el;
-    }
-    return document.querySelectorAll('.' + base + '-input')[side === 'A' ? 0 : 1] || null;
-  };
-  const read = () => {
-    try { return JSON.parse(localStorage.getItem(KEY)) || {}; }
-    catch { return {}; }
-  };
-  const profile = read();
-  for (const key of keys) {
-    const el = elFor(key);
-    if (!el) continue;
-    if (typeof profile[key] === 'string' && profile[key] !== '') {
-      el.value = profile[key];
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    el.addEventListener('input', () => {
-      const next = read();
-      next[key] = el.value;
-      try { localStorage.setItem(KEY, JSON.stringify(next)); } catch {}
-    });
-  }
-})();
-</script>
-<script src="/simulator/lang-button.js"></script>
 </body>
 </html>
