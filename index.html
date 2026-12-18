@@ -308,6 +308,12 @@
     const CHAIR_HEIGHT = 0.42; 
     const TABLE_HEIGHT = 0.72;
     const PIANO_HEIGHT = 0.73;
+    // 腕先の奥行き (ワールドz)。白鍵は前端z=0.20〜黒鍵前端z=0.252の露出部、
+    // 黒鍵は黒鍵中央 (z=0.252〜0.350) に置く。固定zだと白鍵でも黒鍵の列に見える。
+    const PIANO_HAND_Z_WHITE = 0.232, PIANO_HAND_Z_BLACK = 0.302;
+    function osuwariIsBlackKey(midi) {
+        return ![0, 2, 4, 5, 7, 9, 11].includes(((Math.round(midi) % 12) + 12) % 12);
+    }
 
     let audioCtx = null;
     let isPlayingMusic = false;
@@ -573,9 +579,16 @@
             const lower = sorted.slice(0, sorted.length - half || 1);
             const upper = sorted.slice(sorted.length - half);
             const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+            const blackRatio = a => a.filter(n => osuwariIsBlackKey(n)).length / a.length;
+            const depthOf = b => PIANO_HAND_Z_WHITE + (PIANO_HAND_Z_BLACK - PIANO_HAND_Z_WHITE) * b;
             let up = avg(upper), low = avg(lower);
-            if (sorted.length === 1) { if (v === 0) low = up - 12; else up = low + 12; }
-            return { onset, up, low };
+            let upBlack = blackRatio(upper), lowBlack = blackRatio(lower);
+            if (sorted.length === 1) {
+                if (v === 0) { low = up - 12; lowBlack = upBlack; }
+                else { up = low + 12; upBlack = lowBlack; }
+            }
+            return { onset, up, low, upDepth: depthOf(upBlack), lowDepth: depthOf(lowBlack),
+                     upBlack, lowBlack };
         });
     }
     let pianoHandPos = {};
@@ -1034,7 +1047,12 @@
     if (typeof window !== 'undefined') window.__osuwariPiano = {
         keys: () => Object.keys(osuwariKeyMeshes).length,
         pressed: () => Object.values(osuwariKeyPress).filter(v => v > 0.5).length,
-        pedal: () => osuwariSustainPedal ? osuwariSustainPedal.rotation.x : null
+        pedal: () => osuwariSustainPedal ? osuwariSustainPedal.rotation.x : null,
+        hands: () => { const o = {}; for (const k in pianoHandPos) {
+            const person = k[0] === 'A' ? personA : personB;
+            o[k] = pianoHandPos[k] ? [pianoHandPos[k].x, pianoHandPos[k].y,
+                pianoHandPos[k].z + (person ? person.position.z : 0)] : null;
+        } return o; }
     };
 
     let osuwariPedalSegs = null, osuwariPedalChanges = [];
@@ -1586,7 +1604,7 @@
         person.arms.forEach((arm, i) => {
             const side = i === 0 ? -1 : 1;
             const S = arm.anchor.position;
-            const want = new THREE.Vector3(side * person.userData.torsoW * 0.9, PIANO_HEIGHT - CHAIR_HEIGHT + 0.01 - osuwariSeatOffset, 0.28 - person.position.z);
+            const want = new THREE.Vector3(side * person.userData.torsoW * 0.9, PIANO_HEIGHT - CHAIR_HEIGHT + 0.01 - osuwariSeatOffset, PIANO_HAND_Z_WHITE - person.position.z);
             const d = want.sub(S);
             const dist = Math.min(d.length(), arm.totalLen * 0.97);
             poseArmTo(arm, S.clone().addScaledVector(d.normalize(), dist));
@@ -1798,6 +1816,8 @@
                         return cur[which];
                     };
                     const upUse = blendPart('up'), lowUse = blendPart('low');
+                    const upDepthUse = blendPart('upDepth'), lowDepthUse = blendPart('lowDepth');
+                    const upBlackUse = blendPart('upBlack'), lowBlackUse = blendPart('lowBlack');
                     const centreX = osuwariKeyXForMidi((upUse + lowUse) / 2) - person.position.x;
                     const tYaw = Math.max(-0.15, Math.min(0.15, centreX * 0.45));
                     perf.yaw += (tYaw - perf.yaw) * (1 - Math.pow(0.92, empDtF));
@@ -1805,10 +1825,11 @@
                     perf.accent *= Math.pow(0.93, empDtF);
                     person.headParts.rotation.y = perf.yaw;
                     person.headParts.rotation.x = 0.35 + 0.03 * perf.accent;
-                    [[person.arms[0], upUse, pk + '0'], [person.arms[1], lowUse, pk + '1']].forEach(([arm, avg, key]) => {
+                    [[person.arms[0], upUse, upDepthUse, upBlackUse, pk + '0'],
+                     [person.arms[1], lowUse, lowDepthUse, lowBlackUse, pk + '1']].forEach(([arm, avg, depthUse, blackUse, key]) => {
                         const x = osuwariKeyXForMidi(avg) - person.position.x;
-                        const wantY = PIANO_HEIGHT - CHAIR_HEIGHT + 0.01 - osuwariSeatOffset - 0.016 * dip;
-                        const want = new THREE.Vector3(x, wantY, 0.28 - person.position.z);
+                        const wantY = PIANO_HEIGHT - CHAIR_HEIGHT + 0.01 - osuwariSeatOffset + 0.008 * blackUse - 0.016 * dip;
+                        const want = new THREE.Vector3(x, wantY, depthUse - person.position.z);
                         const S = arm.anchor.position;
                         const d = want.sub(S);
                         const dist = Math.min(d.length(), arm.totalLen * 0.99);
