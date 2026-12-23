@@ -337,7 +337,7 @@
     let scene, camera, renderer, clock;
     let personA, personB, furnitureGroup, stageGroup;
     let currentView = '3rd';
-    let rotation = { x: 0.32, y: 0 }, camDist = 2.9, isDragging = false, previousTouch = null; // 初期カメラは目の前 (正面・少し上から)
+    let rotation = { x: 0, y: 0 }, camDist = 2.9, isDragging = false, previousTouch = null; // 初期カメラは真正面 (目線水平・見下ろさない)
 
     const CHAIR_HEIGHT = 0.42; 
     const TABLE_HEIGHT = 0.72;
@@ -1116,11 +1116,11 @@
 
     function setMode(mode) {
         document.getElementById('sittingMode').value = mode;
-        // 初期アングルは目の前 (正面・少し上から)。ピアノだけは背面が手前に来て
+        // 初期アングルは真正面 (目線水平)。ピアノだけは背面が手前に来て
         // 二人が隠れるため、二人の斜め後ろから鍵盤・手元が見える角度にする
         if (currentView === '3rd') {
             if (mode === 'piano') { rotation.x = 0.36; rotation.y = 2.55; }
-            else { rotation.x = 0.32; rotation.y = 0; }
+            else { rotation.x = 0; rotation.y = 0; }
             camDist = (mode === 'meeting') ? 3.7 : (mode === 'piano' ? 3.1 : 2.9); // 会議机1.8mが収まる距離
         }
         
@@ -2390,7 +2390,7 @@
             // 三人称へ戻ったら初期アングル (正面、ピアノだけ斜め後ろ)
             if (document.getElementById('sittingMode').value === 'piano') {
                 rotation.x = 0.36; rotation.y = 2.55;
-            } else { rotation.x = 0.32; rotation.y = 0; }
+            } else { rotation.x = 0; rotation.y = 0; }
         }
         else { rotation.x = 0; rotation.y = 0; }
         if (camera) {
@@ -2401,9 +2401,9 @@
     }
 
     function resetFront() {
-        // 正面 (目の前・少し上から) に戻す。ピアノでも正面 (ピアノ越しに二人を見る向き)
+        // 真正面 (目線水平) に戻す。ピアノでも正面 (ピアノ越しに二人を見る向き)
         currentView = '3rd';
-        rotation.x = 0.32; rotation.y = 0;
+        rotation.x = 0; rotation.y = 0;
         if (camera) {
             camera.fov = 50;
             camera.updateProjectionMatrix();
