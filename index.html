@@ -6,7 +6,8 @@
     <title>🪑お座りシミュレーター</title>
     <style>
         :root { --panel-width: 300px; }
-        body { margin: 0; font-family: 'Helvetica Neue', Arial, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, sans-serif; background: #ffffff; overflow: hidden; }
+        html, body { height: 100%; overscroll-behavior: none; }
+        body { margin: 0; font-family: 'Helvetica Neue', Arial, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, sans-serif; background: #ffffff; overflow: hidden; position: fixed; inset: 0; width: 100%; }
         /* #ui-panel の更新 */
         #ui-panel {
             position: absolute; 
@@ -21,16 +22,18 @@
             border-radius: 15px; 
             z-index: 100; 
             box-shadow: 0 8px 32px rgba(0,0,0,0.1);
-            overflow-y: auto; 
-            -webkit-overflow-scrolling: touch; 
-            touch-action: pan-y; 
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+            overscroll-behavior: contain;
+            overflow-anchor: none;
+            touch-action: pan-y;
             border: 1px solid rgba(255,255,255,0.3); 
             backdrop-filter: blur(10px); 
             -webkit-backdrop-filter: blur(10px);
             box-sizing: border-box;
             transition: all 0.2s ease-out;
         }
-        #canvas-container { width: 100vw; height: 100vh; cursor: move; touch-action: none; }
+        #canvas-container { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; cursor: move; touch-action: none; }
 
         @media screen and (max-width: 480px) { 
             :root { --panel-width: calc(100vw - 20px); }
@@ -93,7 +96,8 @@
         .input-row { display: flex; gap: 8px; align-items: flex-end; width: 100%; }
         .input-item { display: flex; flex-direction: column; flex: 1; min-width: 0; }
         .hint { font-size: 10px; color: #999; margin-bottom: 2px; font-weight: bold; }
-        input, select { padding: 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; background: white; color: #333; width: 100%; box-sizing: border-box; }
+        /* 16px未満だとiOSが入力時に画面を拡大してスクロール位置が跳ねる */
+        input, select { padding: 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 16px; background: white; color: #333; width: 100%; box-sizing: border-box; }
         
         .anim-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
         .btn-anim { flex: calc(50% - 4px); min-width: 70px; padding: 10px 5px; border-radius: 8px; border: 1px solid #ddd; background: #fff; cursor: pointer; font-size: 12px; font-weight: bold; text-align: center; box-sizing: border-box; }
@@ -230,16 +234,13 @@
                 <select id="sittingMode" onchange="setMode(this.value)">
                 <option value="counter" selected>カウンター席</option>
                 <option value="bench">ベンチ席</option>
+                <option value="sofa">ソファ席</option>
                 <option value="faceToFace">対面席</option>
                 <option value="piano">ピアノ連弾</option>
                 <option value="schoolSide">学校（横）</option>
                 <option value="schoolRow">学校（縦）</option>
+                <option value="meeting">会議席</option>
                 </select>
-            </div>
-
-            <div id="distance-container" class="input-item">
-                <span class="hint">二人の距離 (間隔)<span id="distance-val"></span></span>
-                <input type="range" id="sittingDistance" min="0.3" max="1.5" step="0.01" value="0.75" oninput="updateScene()">
             </div>
 
             <div id="music-container" class="piano-music-control">
@@ -327,7 +328,7 @@
     let scene, camera, renderer, clock;
     let personA, personB, furnitureGroup, stageGroup;
     let currentView = '3rd';
-    let rotation = { x: 0, y: 0 }, camDist = 2.5, isDragging = false, previousTouch = null;
+    let rotation = { x: 0.32, y: 0 }, camDist = 2.9, isDragging = false, previousTouch = null; // 初期カメラは目の前 (正面・少し上から)
 
     const CHAIR_HEIGHT = 0.42; 
     const TABLE_HEIGHT = 0.72;
@@ -414,16 +415,25 @@
             }
         };
 
-        // 入力フォームからフォーカスが外れた際に、パネルのスクロール位置を上部へリセットする
-        document.querySelectorAll('#ui-panel input, #ui-panel select').forEach(element => {
-            element.addEventListener('blur', () => {
-                const panel = document.getElementById('ui-panel');
-                if (panel) {
-                    panel.scrollTop = 0;
-                }
-                // iOS Safari等の画面全体のズレ防止策
-                window.scrollTo(0, 0);
+        // 設定変更の度にパネルが上まで戻らないよう、スクロール位置を保持する。
+        // (以前は blur の度に panel.scrollTop = 0 へリセットしていたのが原因)
+        const panelEl = document.getElementById('ui-panel');
+        let panelScrollMem = 0, panelRestoring = false;
+        window.__restorePanelScroll = () => {
+            if (!panelEl) return;
+            panelRestoring = true;
+            panelEl.scrollTop = panelScrollMem;
+            requestAnimationFrame(() => {
+                panelEl.scrollTop = panelScrollMem;
+                panelRestoring = false;
+                if (window.scrollY !== 0) window.scrollTo(0, 0);
             });
+        };
+        if (panelEl) panelEl.addEventListener('scroll', () => {
+            if (!panelRestoring) panelScrollMem = panelEl.scrollTop;
+        }, { passive: true });
+        document.querySelectorAll('#ui-panel input, #ui-panel select').forEach(element => {
+            element.addEventListener('blur', () => window.__restorePanelScroll());
         });
 
         updateScene();
@@ -612,11 +622,112 @@
                 else { up = low + 12; upBlack = lowBlack; }
             }
             return { onset, up, low, upDepth: depthOf(upBlack), lowDepth: depthOf(lowBlack),
-                     upBlack, lowBlack };
+                     upBlack, lowBlack, upCount: upper.length, lowCount: lower.length };
         });
     }
-    let pianoHandPos = {};
-    let pianoPerf = { A: { yaw: 0, accent: 0, lastOnset: -1 }, B: { yaw: 0, accent: 0, lastOnset: -1 } };
+    let pianoHandPos = {}; // key -> ワールド座標 (体の揺れで鍵盤からずれないよう)
+    // ===== ピアノシミュレーターの弾き方を連弾へ移植 =====
+    // 独奏版と同じく、音データから決定的に作る: 密度・音域重心/広がり・
+    // フレーズ弧・強拍バウンス・フレーズ前の呼吸・休符の脱力で胴体が揺れ、
+    // 手首は発音直前に浮き、発音と同時に沈み、小さく跳ね返る。
+    // 肩は叩く側へ体重移動し、肘は手の開き/内寄せ/強さで逃げ方が変わる。
+    // 目線は基本手元に追従し、フレーズの区切りで譜面・前へ移る。
+    const PIANO_PERF_DATA = { 0: null, 1: null };
+    for (const v of [0, 1]) {
+        const byOnset = new Map();
+        for (const e of EMP_EVENTS) {
+            if (e[3] !== v) continue;
+            if (!byOnset.has(e[0])) byOnset.set(e[0], { sum: 0, n: 0, lo: 999, hi: -999, dur: 0 });
+            const g = byOnset.get(e[0]);
+            g.sum += e[1]; g.n++; g.lo = Math.min(g.lo, e[1]); g.hi = Math.max(g.hi, e[1]);
+            g.dur = Math.max(g.dur, e[2]);
+        }
+        const steps = [...byOnset.entries()].sort((a, b) => a[0] - b[0])
+            .map(([onset, g]) => ({ onset, avg: g.sum / g.n, count: g.n, lo: g.lo, hi: g.hi, dur: g.dur }));
+        const strong = [], entrances = [];
+        let prevEnd = -Infinity;
+        for (const st of steps) {
+            const beatInBar = ((st.onset % 4) + 4) % 4;
+            if (beatInBar < 0.01 || Math.abs(beatInBar - 2) < 0.01 || st.count >= 4) strong.push(st.onset);
+            const gapSec = prevEnd === -Infinity ? 99 : empBeatToSec(st.onset) - empBeatToSec(prevEnd);
+            if (st.onset - prevEnd >= 1.5 || gapSec >= 1.2) entrances.push(st.onset);
+            prevEnd = Math.max(prevEnd, st.onset + st.dur);
+        }
+        PIANO_PERF_DATA[v] = { steps, strong, entrances };
+    }
+    function pianoPerfAtVoice(voice, beat) {
+        const data = PIANO_PERF_DATA[voice];
+        let density = 0, wSum = 0, cSum = 0, lo = 999, hi = -999, active = 0;
+        for (const e of EMP_EVENTS) {
+            if (e[3] !== voice) continue;
+            if (e[0] > beat + 2) break;
+            if (e[0] >= beat - 2) {
+                density++;
+                const w = Math.exp(-Math.abs(e[0] - beat) / 1.2);
+                wSum += w; cSum += w * e[1];
+                lo = Math.min(lo, e[1]); hi = Math.max(hi, e[1]);
+            }
+            if (e[0] <= beat && beat < e[0] + e[2]) active++;
+        }
+        const centroid = wSum > 0 ? cSum / wSum : (voice === 0 ? 72 : 48);
+        const spread = hi >= lo ? hi - lo : 0;
+        const energy = Math.max(0, Math.min(1, density / 24 * 0.72 + Math.min(1, spread / 42) * 0.28));
+        const centreX = Math.max(-0.38, Math.min(0.38, osuwariKeyXForMidi(centroid)));
+        const phraseIdx = Math.floor(beat / 16);
+        const phraseProg = (beat - phraseIdx * 16) / 16;
+        const phraseArc = Math.sin(Math.PI * phraseProg) * (phraseIdx % 2 === 0 ? 1 : -1);
+        let bounce = 0;
+        for (const b of data.strong) {
+            if (b > beat) break;
+            const dt = empBeatToSec(beat) - empBeatToSec(b);
+            if (dt < 0.6) bounce = Math.max(bounce, Math.exp(-dt / 0.16));
+        }
+        let breath = 0;
+        for (const b of data.entrances) {
+            if (b <= beat) continue;
+            const dt = empBeatToSec(b) - empBeatToSec(beat);
+            if (dt < 0.55) breath = Math.sin(Math.PI * (1 - dt / 0.55));
+            break;
+        }
+        const nextPhrase = (Math.floor(beat / 16) + 1) * 16;
+        const dtPhrase = empBeatToSec(nextPhrase) - empBeatToSec(beat);
+        if (dtPhrase > 0 && dtPhrase < 0.55 && Math.floor(nextPhrase / 16) % 2 === 0)
+            breath = Math.max(breath, Math.sin(Math.PI * (1 - dtPhrase / 0.55)) * 0.7);
+        const rest = density === 0 ? 1 : (active === 0 && density <= 2 ? 0.55 : 0);
+        return { energy, centroid, centreX, spread, phraseArc, bounce, breath, rest, density, active };
+    }
+    // 手首: 発音直前の浮き -> 沈み (底は発音と同時) -> 跳ね返り。和音/強拍ほど大きく
+    function pianoWristAtHand(voice, hand, beat) {
+        const steps = PIANO_HAND_STEPS[voice] || [];
+        let dip = 0, lift = 0, accent = 0.45;
+        for (const st of steps) {
+            if (st.onset > beat + 1) break;
+            const ddSec = empBeatToSec(beat) - empBeatToSec(st.onset);
+            if (ddSec < -0.30 || ddSec >= 0.65) continue;
+            const beatInBar = ((st.onset % 4) + 4) % 4;
+            const count = hand === 'up' ? st.upCount : st.lowCount;
+            const acc = Math.min(1.25, 0.45 + (count || 1) * 0.16
+                + (beatInBar < 0.01 ? 0.30 : Math.abs(beatInBar - 2) < 0.01 ? 0.16 : 0));
+            if (ddSec >= 0) {
+                const d = Math.exp(-ddSec / 0.11) * acc;
+                if (d > dip) { dip = d; accent = acc; }
+                if (ddSec > 0.07 && ddSec < 0.42)
+                    lift = Math.max(lift, Math.sin(Math.PI * (ddSec - 0.07) / 0.35) * 0.45 * acc);
+            } else {
+                lift = Math.max(lift, Math.sin(Math.PI * (1 + ddSec / 0.30)) * 0.85 * acc);
+                accent = Math.max(accent, acc);
+            }
+        }
+        return { dip: Math.min(1.25, dip), lift: Math.min(1.1, lift), accent };
+    }
+    function freshPianoPerfState() {
+        return { ax: 0, az: 0, ay: 0, shiftX: 0, shiftY: 0, shiftZ: 0,
+                 headYaw: 0, headPitch: 0, gazeYaw: 0, gazePitch: 0,
+                 accent: 0, breath: 0, climax: 0, energySm: 0,
+                 weightUp: 0, weightLow: 0, lastOnset: -1, now: null };
+    }
+    let pianoPerf = { A: freshPianoPerfState(), B: freshPianoPerfState() };
+    let pianoPerfGain = 0;
     let lastEmpMotionCtx = -1;
     let musicStartCtxTime = 0;
 
@@ -975,11 +1086,12 @@
         if (musicStartTimer) { clearTimeout(musicStartTimer); musicStartTimer = null; }
         if (musicEndTimer) { clearTimeout(musicEndTimer); musicEndTimer = null; }
         pianoHandPos = {};
-        pianoPerf = { A: { yaw: 0, accent: 0, lastOnset: -1 }, B: { yaw: 0, accent: 0, lastOnset: -1 } };
+        pianoPerf = { A: freshPianoPerfState(), B: freshPianoPerfState() };
+        pianoPerfGain = 0;
         lastEmpMotionCtx = -1;
         if (document.getElementById('sittingMode').value === 'piano') {
-            if (personA) { poseHandsOnKeys(personA); personA.headParts.rotation.set(0.35, 0, 0); }
-            if (personB) { poseHandsOnKeys(personB); personB.headParts.rotation.set(0.35, 0, 0); }
+            if (personA) resetPianoPose(personA);
+            if (personB) resetPianoPose(personB);
         }
         if (musicTimer) {
             clearInterval(musicTimer);
@@ -994,21 +1106,19 @@
 
     function setMode(mode) {
         document.getElementById('sittingMode').value = mode;
-        // アングルはピアノ連弾の時だけ二重奏シミュレーターと同じ (二人の斜め後ろ)、他モードは従来の正面
-        if (mode === 'piano') { rotation.x = 0.38; rotation.y = -2.35; }
-        else { rotation.x = 0; rotation.y = 0; }
+        // 初期アングルは目の前 (正面・少し上から)。ピアノだけは背面が手前に来て
+        // 二人が隠れるため、二人の斜め後ろから鍵盤・手元が見える角度にする
+        if (currentView === '3rd') {
+            if (mode === 'piano') { rotation.x = 0.36; rotation.y = 2.55; }
+            else { rotation.x = 0.32; rotation.y = 0; }
+            camDist = (mode === 'meeting') ? 3.7 : (mode === 'piano' ? 3.1 : 2.9); // 会議机1.8mが収まる距離
+        }
         
-        const distContainer = document.getElementById('distance-container');
         const tableContainer = document.getElementById('table-checkbox-container');
         const musicContainer = document.getElementById('music-container');
         
-        if (mode === 'counter' || mode === 'bench' || mode === 'schoolSide' || mode === 'schoolRow') {
-            distContainer.style.display = 'flex';
-        } else {
-            distContainer.style.display = 'none';
-        }
 
-        if (mode === 'schoolSide' || mode === 'schoolRow' || mode === 'piano') {
+        if (mode === 'schoolSide' || mode === 'schoolRow' || mode === 'piano' || mode === 'sofa' || mode === 'meeting') {
             tableContainer.style.display = 'none'; 
         } else {
             tableContainer.style.display = 'flex';
@@ -1073,10 +1183,10 @@
         pressed: () => Object.values(osuwariKeyPress).filter(v => v > 0.5).length,
         pedal: () => osuwariSustainPedal ? osuwariSustainPedal.rotation.x : null,
         hands: () => { const o = {}; for (const k in pianoHandPos) {
-            const person = k[0] === 'A' ? personA : personB;
-            o[k] = pianoHandPos[k] ? [pianoHandPos[k].x, pianoHandPos[k].y,
-                pianoHandPos[k].z + (person ? person.position.z : 0)] : null;
-        } return o; }
+            o[k] = pianoHandPos[k] ? pianoHandPos[k].toArray() : null;
+        } return o; },
+        perf: () => ({ A: pianoPerf.A.now, B: pianoPerf.B.now, gain: pianoPerfGain }),
+        wrist: pianoWristAtHand, perfAt: pianoPerfAtVoice
     };
 
     let osuwariPedalSegs = null, osuwariPedalChanges = [];
@@ -1143,13 +1253,40 @@
         return osuwariKeyCenterX(lo) + (osuwariKeyCenterX(hi) - osuwariKeyCenterX(lo)) * (m - lo);
     }
 
+    // 二人の距離はスライダーでなく、モードと体格 (胴体幅) から最適化する
+    function optimalDist(mode, torsoWA, torsoWB) {
+        const sum = torsoWA + torsoWB;
+        const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+        if (mode === 'counter') return clamp(sum * 1.05 + 0.10, 0.52, 0.78);
+        if (mode === 'bench') return clamp(sum * 1.00 + 0.08, 0.50, 0.72);
+        if (mode === 'sofa') return clamp(sum * 0.95 + 0.04, 0.46, 0.66);
+        if (mode === 'schoolSide') return clamp(sum * 1.05 + 0.25, 0.70, 0.85);
+        if (mode === 'schoolRow') return clamp(0.82 + sum * 0.20, 0.88, 1.05);
+        if (mode === 'piano') return clamp(sum * 1.15 + 0.08, 0.52, 0.72);
+        if (mode === 'meeting') return clamp(sum * 1.05 + 0.12, 0.58, 0.80);
+        return 1.1;
+    }
+
     function buildFurniture(mode) {
         while(furnitureGroup.children.length > 0){
             furnitureGroup.remove(furnitureGroup.children[0]);
         }
 
-        const woodMat = new THREE.MeshPhongMaterial({ color: 0xddcbbb });
-        const pipeMat = new THREE.MeshPhongMaterial({ color: 0x777777 });
+        const woodMat = new THREE.MeshPhongMaterial({ color: 0xc9a87e, shininess: 28 });
+        const woodDarkMat = new THREE.MeshPhongMaterial({ color: 0xa37f57, shininess: 24 });
+        const plywoodMat = new THREE.MeshPhongMaterial({ color: 0xdbbf95, shininess: 22 });
+        const pipeMat = new THREE.MeshPhongMaterial({ color: 0x8a8f94, shininess: 65 });
+        const addBox = (parent, w, h, d, x, y, z, mat, rx = 0) => {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+            m.position.set(x, y, z); if (rx) m.rotation.x = rx; parent.add(m); return m;
+        };
+        const addTube = (parent, r, len, x, y, z, mat, axis = 'y') => {
+            const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 14), mat);
+            m.position.set(x, y, z);
+            if (axis === 'x') m.rotation.z = Math.PI / 2;
+            if (axis === 'z') m.rotation.x = Math.PI / 2;
+            parent.add(m); return m;
+        };
         const blackPianoMat = new THREE.MeshPhongMaterial({ color: 0x1a1a1a, shininess: 60 });
         const whiteKeyMat = new THREE.MeshPhongMaterial({ color: 0xffffff });
         const blackKeyMat = new THREE.MeshPhongMaterial({ color: 0x000000 });
@@ -1161,7 +1298,7 @@
         const torsoWB = (gB === 'male' ? 0.26 : 0.21) * ((hB * 0.01)/1.7);
         const bodyMinDist = (torsoWA + torsoWB) * 0.5; 
 
-        let inputDist = parseFloat(document.getElementById('sittingDistance').value) || 0.75;
+        let inputDist = optimalDist(mode, torsoWA, torsoWB);
         
 
         // ピアノ椅子 (連弾用ロングベンチ、二重奏シミュレーターの精査版を横長に):
@@ -1225,22 +1362,47 @@
         function createChair(x, z, ry, isPianoBench = false) {
             if (isPianoBench) { createPianoBench(x, z); return; }
             const chair = new THREE.Group();
-            const w = isPianoBench ? 1.2 : 0.4;
-            const seat = new THREE.Mesh(new THREE.BoxGeometry(w, 0.03, 0.4), woodMat);
-            seat.position.y = CHAIR_HEIGHT;
-            chair.add(seat);
-            if (!isPianoBench) {
-                const back = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.03), woodMat);
-                back.position.set(0, CHAIR_HEIGHT + 0.2, -0.185);
-                chair.add(back);
+            const school = (mode === 'schoolSide' || mode === 'schoolRow');
+            if (school) {
+                // 学校椅子: 合板の座面・背もたれ + スチールパイプ脚
+                addBox(chair, 0.40, 0.025, 0.38, 0, CHAIR_HEIGHT - 0.0125, 0, plywoodMat);
+                // 背もたれ: シンプルな合板一枚板(幅0.40×高さ0.20)、上端は床から0.81m、軽く後傾
+                // 合板の滑らかな面が座る側(+z)を向き、支柱・金具は合板の裏(-z)に置く
+                addBox(chair, 0.40, 0.20, 0.018, 0, CHAIR_HEIGHT + 0.29, -0.20, plywoodMat, -0.08);
+                [-1, 1].forEach(sx => {
+                    addTube(chair, 0.014, CHAIR_HEIGHT, sx * 0.17, CHAIR_HEIGHT / 2, 0.16, pipeMat);
+                    // 後脚は座面まで垂直、そこから合板の裏へ斜めに上がる支柱
+                    addTube(chair, 0.014, CHAIR_HEIGHT, sx * 0.17, CHAIR_HEIGHT / 2, -0.185, pipeMat);
+                    const supFrom = new THREE.Vector3(sx * 0.17, CHAIR_HEIGHT, -0.185);
+                    const supTo = new THREE.Vector3(sx * 0.17, CHAIR_HEIGHT + 0.38, -0.232);
+                    const supDir = new THREE.Vector3().subVectors(supTo, supFrom);
+                    const support = new THREE.Mesh(
+                        new THREE.CylinderGeometry(0.013, 0.013, supDir.length(), 14), pipeMat);
+                    support.position.copy(supFrom).add(supTo).multiplyScalar(0.5);
+                    support.quaternion.setFromUnitVectors(
+                        new THREE.Vector3(0, 1, 0), supDir.clone().normalize());
+                    chair.add(support);
+                    // 背もたれ接続金具(支柱から合板裏へ、前面には出さない)
+                    addTube(chair, 0.010, 0.035, sx * 0.17, CHAIR_HEIGHT + 0.34, -0.22, pipeMat, 'z');
+                    addTube(chair, 0.010, 0.03, sx * 0.17, CHAIR_HEIGHT + 0.23, -0.21, pipeMat, 'z');
+                    addTube(chair, 0.016, 0.012, sx * 0.17, 0.006, 0.16, woodDarkMat);
+                    addTube(chair, 0.016, 0.012, sx * 0.17, 0.006, -0.185, woodDarkMat);
+                });
+            } else {
+                // 木製ダイニングチェア: 座面上面=CHAIR_HEIGHT、背は支柱+上桟+中桟
+                addBox(chair, 0.44, 0.035, 0.42, 0, CHAIR_HEIGHT - 0.0175, 0, woodMat);
+                addBox(chair, 0.38, 0.05, 0.36, 0, CHAIR_HEIGHT - 0.06, 0, woodDarkMat);
+                [[-0.185, -0.175], [0.185, -0.175], [-0.185, 0.175], [0.185, 0.175]].forEach(p => {
+                    addBox(chair, 0.035, CHAIR_HEIGHT - 0.035, 0.035, p[0], (CHAIR_HEIGHT - 0.035) / 2, p[1], woodDarkMat);
+                });
+                [-1, 1].forEach(sx => addBox(chair, 0.02, 0.025, 0.32, sx * 0.185, 0.14, 0, woodDarkMat));
+                addBox(chair, 0.34, 0.025, 0.02, 0, 0.14, 0.175, woodDarkMat);
+                [-1, 1].forEach(sx => {
+                    addBox(chair, 0.032, 0.46, 0.028, sx * 0.185, CHAIR_HEIGHT + 0.21, -0.196, woodDarkMat);
+                });
+                addBox(chair, 0.41, 0.095, 0.026, 0, CHAIR_HEIGHT + 0.40, -0.196, woodMat);
+                addBox(chair, 0.37, 0.07, 0.02, 0, CHAIR_HEIGHT + 0.23, -0.196, woodMat);
             }
-            const legGeo = new THREE.CylinderGeometry(0.015, 0.015, CHAIR_HEIGHT);
-            const positions = [[-w/2 + 0.02, -0.18], [w/2 - 0.02, -0.18], [-w/2 + 0.02, 0.18], [w/2 - 0.02, 0.18]];
-            positions.forEach(p => {
-                const leg = new THREE.Mesh(legGeo, pipeMat);
-                leg.position.set(p[0], CHAIR_HEIGHT / 2, p[1]);
-                chair.add(leg);
-            });
             chair.position.set(x, 0, z);
             chair.rotation.y = ry;
             furnitureGroup.add(chair);
@@ -1248,29 +1410,38 @@
 
         function createSchoolDesk(x, z) {
             const desk = new THREE.Group();
-            const topBoard = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.03, 0.4), woodMat);
-            topBoard.position.y = TABLE_HEIGHT;
-            desk.add(topBoard);
-            const legGeo = new THREE.BoxGeometry(0.03, TABLE_HEIGHT, 0.03);
-            [[-0.27, -0.17], [0.27, -0.17], [-0.27, 0.17], [0.27, 0.17]].forEach(p => {
-                const leg = new THREE.Mesh(legGeo, pipeMat);
-                leg.position.set(p[0], TABLE_HEIGHT / 2, p[1]);
-                desk.add(leg);
+            // 学校机: 天板上面=TABLE_HEIGHT、下に教科書入れトレイ、スチール脚+足置き
+            addBox(desk, 0.65, 0.03, 0.45, 0, TABLE_HEIGHT - 0.015, 0, plywoodMat);
+            addBox(desk, 0.65, 0.012, 0.45, 0, TABLE_HEIGHT - 0.036, 0, woodDarkMat);
+            // 教科書入れの開口は座る側(-z)、閉じ板は前側(+z)
+            addBox(desk, 0.55, 0.014, 0.34, 0, TABLE_HEIGHT - 0.145, 0.02, pipeMat);
+            [-1, 1].forEach(sx => addBox(desk, 0.014, 0.10, 0.34, sx * 0.268, TABLE_HEIGHT - 0.092, 0.02, pipeMat));
+            addBox(desk, 0.55, 0.10, 0.014, 0, TABLE_HEIGHT - 0.092, 0.183, pipeMat);
+            addBox(desk, 0.55, 0.035, 0.014, 0, TABLE_HEIGHT - 0.125, -0.143, pipeMat);
+            [[-0.29, -0.19], [0.29, -0.19], [-0.29, 0.19], [0.29, 0.19]].forEach(p => {
+                addBox(desk, 0.03, TABLE_HEIGHT - 0.03, 0.03, p[0], (TABLE_HEIGHT - 0.03) / 2, p[1], pipeMat);
+                addBox(desk, 0.04, 0.012, 0.04, p[0], 0.006, p[1], woodDarkMat);
             });
+            [-1, 1].forEach(sx => addTube(desk, 0.011, 0.35, sx * 0.29, 0.12, 0, pipeMat, 'z'));
+            addTube(desk, 0.011, 0.55, 0, 0.12, 0.19, pipeMat, 'x');
             desk.position.set(x, 0, z);
             furnitureGroup.add(desk);
         }
 
+        function createLongTable(width) {
+            const table = new THREE.Group();
+            addBox(table, width, 0.04, 0.55, 0, TABLE_HEIGHT - 0.02, 0, woodMat);
+            addBox(table, width - 0.16, 0.07, 0.44, 0, TABLE_HEIGHT - 0.075, 0, woodDarkMat);
+            [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(p => {
+                addBox(table, 0.05, TABLE_HEIGHT - 0.04, 0.05,
+                       p[0] * (width / 2 - 0.09), (TABLE_HEIGHT - 0.04) / 2, p[1] * 0.21, woodDarkMat);
+            });
+            return table;
+        }
+
         if (mode === 'counter') {
             if (showTable) {
-                const tableWidth = 2.0; 
-                const table = new THREE.Group();
-                const topBoard = new THREE.Mesh(new THREE.BoxGeometry(tableWidth, 0.04, 0.5), woodMat);
-                topBoard.position.y = TABLE_HEIGHT;
-                table.add(topBoard);
-                const legGeo = new THREE.BoxGeometry(0.04, TABLE_HEIGHT, 0.4);
-                const legL = new THREE.Mesh(legGeo, pipeMat); legL.position.set(-tableWidth/2 + 0.05, TABLE_HEIGHT/2, 0); table.add(legL);
-                const legR = new THREE.Mesh(legGeo, pipeMat); legR.position.set(tableWidth/2 - 0.05, TABLE_HEIGHT/2, 0); table.add(legR);
+                const table = createLongTable(1.6);
                 table.position.set(0, 0, 0.35);
                 furnitureGroup.add(table);
             }
@@ -1280,44 +1451,57 @@
             createChair(safeCounterDist / 2, 0, 0);
 
         } else if (mode === 'bench') {
-            const benchWidth = 2.0; 
+            // ベンチ: 幅1.5m、座面奥行き0.42m・上面CHAIR_HEIGHT、背上端0.84m
+            const benchWidth = 1.5;
             const bench = new THREE.Group();
-            const seat = new THREE.Mesh(new THREE.BoxGeometry(benchWidth, 0.03, 0.4), woodMat);
-            seat.position.y = CHAIR_HEIGHT;
-            bench.add(seat);
-            const legGeo = new THREE.CylinderGeometry(0.02, 0.02, CHAIR_HEIGHT);
-            [[-benchWidth/2 + 0.05, -0.15], [benchWidth/2 - 0.05, -0.15], [-benchWidth/2 + 0.05, 0.15], [benchWidth/2 - 0.05, 0.15]].forEach(p => {
-                const leg = new THREE.Mesh(legGeo, pipeMat);
-                leg.position.set(p[0], CHAIR_HEIGHT / 2, p[1]);
-                bench.add(leg);
+            addBox(bench, benchWidth, 0.045, 0.42, 0, CHAIR_HEIGHT - 0.0225, 0, woodMat);
+            addBox(bench, benchWidth - 0.16, 0.07, 0.03, 0, CHAIR_HEIGHT - 0.08, 0.17, woodDarkMat);
+            addBox(bench, benchWidth - 0.16, 0.07, 0.03, 0, CHAIR_HEIGHT - 0.08, -0.17, woodDarkMat);
+            [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(p => {
+                addBox(bench, 0.055, CHAIR_HEIGHT - 0.045, 0.055,
+                       p[0] * (benchWidth / 2 - 0.09), (CHAIR_HEIGHT - 0.045) / 2, p[1] * 0.15, woodDarkMat);
             });
+            [-0.66, 0, 0.66].forEach(px => {
+                addBox(bench, 0.04, 0.42, 0.035, px, CHAIR_HEIGHT + 0.21, -0.20, woodDarkMat);
+            });
+            addBox(bench, benchWidth - 0.08, 0.11, 0.03, 0, CHAIR_HEIGHT + 0.365, -0.20, woodMat);
+            addBox(bench, benchWidth - 0.08, 0.08, 0.025, 0, CHAIR_HEIGHT + 0.19, -0.20, woodMat);
             bench.position.set(0, 0, 0);
             furnitureGroup.add(bench);
 
             if (showTable) {
-                const tableWidth = 2.0; 
-                const table = new THREE.Group();
-                const topBoard = new THREE.Mesh(new THREE.BoxGeometry(tableWidth, 0.04, 0.5), woodMat);
-                topBoard.position.y = TABLE_HEIGHT;
-                table.add(topBoard);
-                const tableLegGeo = new THREE.BoxGeometry(0.04, TABLE_HEIGHT, 0.4);
-                const legL = new THREE.Mesh(tableLegGeo, pipeMat); legL.position.set(-tableWidth/2 + 0.05, TABLE_HEIGHT/2, 0); table.add(legL);
-                const legR = new THREE.Mesh(tableLegGeo, pipeMat); legR.position.set(tableWidth/2 - 0.05, TABLE_HEIGHT/2, 0); table.add(legR);
-                table.position.set(0, 0, 0.35);
+                const table = createLongTable(1.5);
+                table.position.set(0, 0, 0.50);
                 furnitureGroup.add(table);
             }
+
+        } else if (mode === 'sofa') {
+            // ふたり用ソファ(座り抱っこ/お家デートと同モデル): 幅1.5m×奥行き0.82m、
+            // 座面高0.42m・座面奥行き0.54m、背上端0.82m、肘掛け上端0.60m。
+            // 座る位置(z=0)が座面に乗り、背中が背クッション前面(z=-0.18)に寄る配置。
+            const sofa = new THREE.Group();
+            const sofaMat = new THREE.MeshPhongMaterial({ color: 0x9fabba, shininess: 18 });
+            const cushionMat = new THREE.MeshPhongMaterial({ color: 0x8a99a8, shininess: 18 });
+            const sofaLegMat = new THREE.MeshPhongMaterial({ color: 0x6b5a4a, shininess: 20 });
+            addBox(sofa, 1.5, 0.76, 0.14, 0, 0.44, -0.39, sofaMat);            // 背パネル(連続)
+            addBox(sofa, 1.196, 0.21, 0.66, 0, 0.165, 0.01, sofaMat);          // 土台
+            [-1, 1].forEach(sx => [-1, 1].forEach(sz => {
+                addBox(sofa, 0.05, 0.06, 0.05, sx * 0.66, 0.03, -0.05 + sz * 0.32, sofaLegMat);
+            }));
+            [-1, 1].forEach(sx => {
+                addBox(sofa, 0.596, 0.15, 0.54, sx * 0.30, CHAIR_HEIGHT - 0.075, 0.09, cushionMat); // 座クッション2分割
+                addBox(sofa, 0.596, 0.55, 0.14, sx * 0.30, 0.545, -0.25, cushionMat);               // 背クッション2分割
+                addBox(sofa, 0.15, 0.54, 0.68, sx * 0.675, 0.33, 0.02, sofaMat);                    // 肘掛け
+            });
+            furnitureGroup.add(sofa);
 
         } else if (mode === 'faceToFace') {
             if (showTable) {
                 const table = new THREE.Group();
-                const topBoard = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.04, 0.8), woodMat);
-                topBoard.position.y = TABLE_HEIGHT;
-                table.add(topBoard);
-                const legGeo = new THREE.CylinderGeometry(0.03, 0.03, TABLE_HEIGHT);
-                [[-0.4, -0.35], [0.4, -0.35], [-0.4, 0.35], [0.4, 0.35]].forEach(p => {
-                    const leg = new THREE.Mesh(legGeo, pipeMat);
-                    leg.position.set(p[0], TABLE_HEIGHT/2, p[1]);
-                    table.add(leg);
+                addBox(table, 0.9, 0.04, 0.8, 0, TABLE_HEIGHT - 0.02, 0, woodMat);
+                addBox(table, 0.74, 0.07, 0.64, 0, TABLE_HEIGHT - 0.075, 0, woodDarkMat);
+                [[-0.38, -0.33], [0.38, -0.33], [-0.38, 0.33], [0.38, 0.33]].forEach(p => {
+                    addBox(table, 0.05, TABLE_HEIGHT - 0.04, 0.05, p[0], (TABLE_HEIGHT - 0.04) / 2, p[1], woodDarkMat);
                 });
                 table.position.set(0, 0, 0);
                 furnitureGroup.add(table);
@@ -1342,6 +1526,87 @@
             createSchoolDesk(0, -safeDist / 2 + 0.35);
             createChair(0, safeDist / 2, 0);       
             createSchoolDesk(0, safeDist / 2 + 0.35);
+        } else if (mode === 'meeting') {
+            // 会議席: よくある安い組み立て式の長机 + 青いパイプ椅子2脚
+            // (茶色メラミン天板1.8×0.55m・黒スチール脚・天板下のワイヤー棚)
+            const addPipe = (parent, ax, ay, az, bx, by, bz, r, mat) => {
+                const a = new THREE.Vector3(ax, ay, az), b = new THREE.Vector3(bx, by, bz);
+                const dir = new THREE.Vector3().subVectors(b, a);
+                const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, dir.length(), 12), mat);
+                m.position.copy(a).add(b).multiplyScalar(0.5);
+                m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+                parent.add(m); return m;
+            };
+            const table = new THREE.Group();
+            const topMat = new THREE.MeshPhongMaterial({ color: 0x7c4a26, shininess: 38 });
+            const edgeMat = new THREE.MeshPhongMaterial({ color: 0x4a2c15, shininess: 25 });
+            const blackSteelMat = new THREE.MeshPhongMaterial({ color: 0x2b2b2e, shininess: 45 });
+            const wireMat = new THREE.MeshPhongMaterial({ color: 0x6a7076, shininess: 55 });
+            // 天板: 合計厚み28mm (メラミン天板25mm + 下の縁材)。上面=TABLE_HEIGHT
+            addBox(table, 1.8, 0.025, 0.55, 0, TABLE_HEIGHT - 0.0125, 0, topMat);
+            addBox(table, 1.78, 0.008, 0.53, 0, TABLE_HEIGHT - 0.029, 0, edgeMat);
+            // 天板下のスチールフレーム (長手レール2本 + 端レール2本、縁から内側へ)
+            [-1, 1].forEach(sz => {
+                addBox(table, 1.56, 0.028, 0.024, 0, TABLE_HEIGHT - 0.047, sz * 0.195, blackSteelMat);
+            });
+            [-1, 1].forEach(sx => {
+                addBox(table, 0.024, 0.028, 0.414, sx * 0.78, TABLE_HEIGHT - 0.047, 0, blackSteelMat);
+            });
+            // 両端の折りたたみ脚フレーム: 角パイプ脚は天板端から12cm内側、
+            // 上端はフレームに接続、下の横棒と前後面の斜め補強でそれらしく
+            [-1, 1].forEach(sx => {
+                [-1, 1].forEach(sz => {
+                    addBox(table, 0.03, TABLE_HEIGHT - 0.061, 0.03,
+                        sx * 0.78, (TABLE_HEIGHT - 0.061) / 2, sz * 0.195, blackSteelMat);
+                    addBox(table, 0.038, 0.012, 0.038, sx * 0.78, 0.006, sz * 0.195, edgeMat); // 脚キャップ
+                    // 斜め補強: 脚の上部から天板下レールへ (前後それぞれの面内)
+                    addPipe(table, sx * 0.78, 0.47, sz * 0.195, sx * 0.54, TABLE_HEIGHT - 0.052, sz * 0.195, 0.009, blackSteelMat);
+                });
+                addBox(table, 0.026, 0.026, 0.39, sx * 0.78, 0.17, 0, blackSteelMat); // 脚同士の横棒
+            });
+            // 天板下のワイヤー棚: 両端の端レールで脚フレームに直接繋ぐ (吊り棒なし)
+            const shelfY = TABLE_HEIGHT - 0.155;
+            for (let i = 0; i <= 8; i++) {
+                addTube(table, 0.0038, 1.53, 0, shelfY, -0.18 + i * 0.045, wireMat, 'x');
+            }
+            [-0.375, 0, 0.375].forEach(x => {
+                addTube(table, 0.0038, 0.375, x, shelfY - 0.006, 0, wireMat, 'z');
+            });
+            // 端レール: 前後の脚 (z=±0.195) を繋いで棚を支える
+            [-1, 1].forEach(sx => {
+                addTube(table, 0.005, 0.39, sx * 0.765, shelfY - 0.003, 0, wireMat, 'z');
+            });
+            table.position.set(0, 0, 0.44);
+            furnitureGroup.add(table);
+
+            // 青い折りたたみパイプ椅子 (青座面・背パッド + 銀パイプのそり脚)
+            const blueMat = new THREE.MeshPhongMaterial({ color: 0x24479e, shininess: 18 });
+            const distM = Math.max(inputDist, bodyMinDist);
+            [-distM / 2, distM / 2].forEach(cx => {
+                const chair = new THREE.Group();
+                // 座パッド: 奥行き0.42m、上面=CHAIR_HEIGHT (お尻と一致)。
+                // 背パッドは胴体のすぐ後ろ (前面z=-0.13) で、支柱と金具で繋ぐ。
+                addBox(chair, 0.42, 0.04, 0.42, 0, CHAIR_HEIGHT - 0.02, 0.01, blueMat);
+                addBox(chair, 0.40, 0.20, 0.035, 0, CHAIR_HEIGHT + 0.28, -0.15, blueMat, -0.08);
+                [-1, 1].forEach(sx => {
+                    const x = sx * 0.19;
+                    // 後脚〜背支柱は床のそり後端から背上端まで一本で通す
+                    addPipe(chair, x, 0.015, -0.21, x, CHAIR_HEIGHT + 0.38, -0.185, 0.011, pipeMat);
+                    // 前脚: 座面下レールの前端から床のそり前端へ
+                    addPipe(chair, x, 0.015, 0.20, x, CHAIR_HEIGHT - 0.045, 0.17, 0.011, pipeMat);
+                    // 床のそり: 前脚と後脚を繋ぐ
+                    addPipe(chair, x, 0.015, -0.21, x, 0.015, 0.20, 0.011, pipeMat);
+                    // 座面下の側レール: 座パッド下面に接し、後支柱から前脚上端まで繋ぐ
+                    addPipe(chair, x, CHAIR_HEIGHT - 0.045, -0.20, x, CHAIR_HEIGHT - 0.045, 0.18, 0.011, pipeMat);
+                    // 背パッド接続金具: 支柱から背パッド裏面へ (上下2か所、隙間なし)
+                    addPipe(chair, x, CHAIR_HEIGHT + 0.20, -0.192, x, CHAIR_HEIGHT + 0.20, -0.155, 0.009, pipeMat);
+                    addPipe(chair, x, CHAIR_HEIGHT + 0.35, -0.187, x, CHAIR_HEIGHT + 0.35, -0.162, 0.009, pipeMat);
+                });
+                // 背支柱同士の横棒 (背パッド上端の裏で支柱を繋ぐ。前脚同士の横棒はなし)
+                addPipe(chair, -0.19, CHAIR_HEIGHT + 0.38, -0.185, 0.19, CHAIR_HEIGHT + 0.38, -0.185, 0.009, pipeMat);
+                chair.position.set(cx, 0, 0);
+                furnitureGroup.add(chair);
+            });
         } else if (mode === 'piano') {
             // アップライトピアノ (二重奏シミュレーターの精査版を連弾の座標へ):
             // 本体幅1.48m、鍵盤は88鍵を個別造形 (白鍵ピッチ23.6mm)、鍵盤上面は
@@ -1357,7 +1622,9 @@
                 piano.add(m);
                 return m;
             };
-            // 本体 (上部・下部・側板・天板)
+            // 本体はピアノシミュレーター (piano-solo-simulator-personal-grand.html) の
+            // ピアノと全く同じ形・寸法。zだけ連弾の座標へ +0.20 ずらしている
+            // (向こうは piano.position.z += 0.2 で同じ配置になる)。
             addBox(1.48, 0.52, 0.58, 0, 0.92, 0.64);
             addBox(1.48, 0.64, 0.52, 0, 0.38, 0.67);
             addBox(1.52, 0.035, 0.62, 0, 1.1975, 0.64);
@@ -1370,17 +1637,19 @@
                 caster.position.set(sx * 0.66, 0.032, 0.40);
                 piano.add(caster);
             });
-            // 上前板の飾り枠と下前板
+            // 上前板の飾り枠と下前板。縦枠はピアノシミュレーターと同じ
+            // 高さ0.41・中心y=0.97 (上端1.175で天板上面1.215より下、アンテナなし)
             addBox(1.30, 0.36, 0.018, 0, 0.97, 0.341, innerMat);
             addBox(1.34, 0.025, 0.024, 0, 1.162, 0.338);
             addBox(1.34, 0.025, 0.024, 0, 0.788, 0.338);
-            [-1, 1].forEach(sx => addBox(0.025, 0.49, 0.024, sx * 0.6575, 1.02, 0.338));
+            [-1, 1].forEach(sx => addBox(0.025, 0.41, 0.024, sx * 0.6575, 0.97, 0.338));
             addBox(1.28, 0.40, 0.018, 0, 0.36, 0.401, innerMat);
             // キーベッドとチーク (鍵盤両端の頬木)
             addBox(1.48, 0.055, 0.34, 0, PIANO_HEIGHT - 0.0485, 0.355);
+            // 鍵盤棚の支え: 両端の細い前脚と下桟 (ピアノシミュレーターと同寸法)
             [-1, 1].forEach(sx => {
-                addBox(0.040, PIANO_HEIGHT - 0.06, 0.050, sx * 0.70, (PIANO_HEIGHT - 0.06) / 2 + 0.01, 0.205);
-                addBox(0.040, 0.035, 0.38, sx * 0.70, 0.028, 0.39);
+                addBox(0.040, PIANO_HEIGHT - 0.06, 0.050, sx * 0.70, (PIANO_HEIGHT - 0.06) / 2, 0.205);
+                addBox(0.040, 0.035, 0.38, sx * 0.70, 0.0175, 0.39);
             });
             [-1, 1].forEach(sx => {
                 addBox(0.126, 0.055, 0.34, sx * 0.677, PIANO_HEIGHT - 0.0135, 0.355);
@@ -1464,15 +1733,21 @@
 
         const bodyGroup = new THREE.Group();
         bodyGroup.position.y = CHAIR_HEIGHT;
+        // 上半身だけを腰から揺らせるためのグループ (脚は bodyGroup に残す)。
+        // ピアノ演奏時以外は単位変換のままなので他モードの見た目は不変。
+        const upperGroup = new THREE.Group();
+        bodyGroup.add(upperGroup);
+        group.bodyGroup = bodyGroup;
+        group.upperGroup = upperGroup;
         
         const torso = new THREE.Mesh(new THREE.BoxGeometry(torsoW, torsoH, torsoDepth), bodyMat);
         torso.position.y = torsoH * 0.5;
-        bodyGroup.add(torso);
+        upperGroup.add(torso);
     group.torsoParts = torso;
 
         const neck = new THREE.Mesh(new THREE.CylinderGeometry((torsoDepth) * 0.5, (torsoDepth) * 0.5, neckH, 16), bodyMat);
         neck.position.y = torsoH + (neckH * 0.5);
-        bodyGroup.add(neck);
+        upperGroup.add(neck);
 
         const localEyeY = torsoH + neckH + (headH * 0.3);
         const headBox = new THREE.Group();
@@ -1488,7 +1763,7 @@
             eye.position.set(side * (headH * 0.28), (headH * 0.5) - (headH * 0.3), (headH * 0.7));
             headBox.add(eye);
         });
-        bodyGroup.add(headBox);
+        upperGroup.add(headBox);
         group.headParts = headBox;
 
         group.arms = [];
@@ -1506,7 +1781,7 @@
             fore.position.y = -foreLen * 0.5;
             elbow.add(fore);
             anchor.add(elbow);
-            bodyGroup.add(anchor);
+            upperGroup.add(anchor);
             group.arms.push({ anchor: anchor, elbow: elbow, upperLen: upperLen, foreLen: foreLen, totalLen: armLen });
             anchor.rotation.set(-0.06, 0, side * 0.06);
             elbow.rotation.set(-0.32, 0, 0);
@@ -1628,14 +1903,37 @@
 
     // 両手を自分の太ももの上に置く
     // ピアノ用: 手を鍵盤の上へ。腕はまっすぐ平行でなく少し外へ開く
+    function resetShoulderAnchors(person) {
+        const torsoH = person.userData.height * 0.37;
+        person.arms.forEach((arm, i) => {
+            const side = i === 0 ? -1 : 1;
+            arm.anchor.position.set(side * person.userData.torsoW * 0.6,
+                                    torsoH - person.userData.torsoW * 0.15, 0);
+        });
+    }
+    function resetPianoPose(person) {
+        if (person.upperGroup) {
+            person.upperGroup.rotation.set(0, 0, 0);
+            person.upperGroup.position.set(0, 0, 0);
+        }
+        resetShoulderAnchors(person);
+        person.headParts.rotation.set(0.35, 0, 0);
+        poseHandsOnKeys(person);
+    }
     function poseHandsOnKeys(person) {
+        resetShoulderAnchors(person);
         person.arms.forEach((arm, i) => {
             const side = i === 0 ? -1 : 1;
             const S = arm.anchor.position;
-            const want = new THREE.Vector3(side * person.userData.torsoW * 0.9, PIANO_HEIGHT - CHAIR_HEIGHT + 0.01 - osuwariSeatOffset, PIANO_HAND_Z_WHITE - person.position.z);
+            // 手先 (前腕の先端) の中心は、白鍵上面 + 前腕の厚みの半分に置く
+            // (中心を鍵盤面に置くと手が鍵盤へ半分沈んで見える)
+            const handHalf = person.userData.torsoW * 0.15;
+            const want = new THREE.Vector3(side * person.userData.torsoW * 0.72, PIANO_HEIGHT + handHalf + 0.002 - CHAIR_HEIGHT - osuwariSeatOffset, PIANO_HAND_Z_WHITE - person.position.z);
             const d = want.sub(S);
             const dist = Math.min(d.length(), arm.totalLen * 0.97);
-            poseArmTo(arm, S.clone().addScaledVector(d.normalize(), dist));
+            // 肘は外へ張らず、下・後ろへ自然に逃がす
+            poseArmTo(arm, S.clone().addScaledVector(d.normalize(), dist),
+                      new THREE.Vector3(side * 0.25, -0.30, -0.85));
         });
     }
 
@@ -1652,7 +1950,7 @@
     function updateScene() {
         const mode = document.getElementById('sittingMode').value;
         const hA = parseFloat(document.getElementById('heightA').value)||158, hB = parseFloat(document.getElementById('heightB').value)||171.5;
-        let dist = parseFloat(document.getElementById('sittingDistance').value) || 0.75;
+        let dist = 0; // 下で体格から最適化
 
         if(personA) stageGroup.remove(personA);
         if(personB) stageGroup.remove(personB);
@@ -1666,20 +1964,16 @@
         personB.headParts.rotation.set(0, 0, 0);
 
         let displayDist = dist;
-        if (mode === 'counter' || mode === 'bench' || mode === 'schoolSide' || mode === 'piano') {
+        if (mode === 'counter' || mode === 'bench' || mode === 'sofa' || mode === 'schoolSide' || mode === 'piano' || mode === 'meeting') {
             const bodyMinDist = (personA.userData.torsoW + personB.userData.torsoW) * 0.5;
             let minSafeDist = bodyMinDist;
             if (mode === 'counter') minSafeDist = Math.max(bodyMinDist, 0.4);
             if (mode === 'schoolSide') minSafeDist = Math.max(bodyMinDist, 0.6);
             if (mode === 'piano') minSafeDist = Math.max(bodyMinDist, 0.35);
             
-            let safeDist = Math.max(dist, minSafeDist);
-            
-            if (mode === 'piano') {
-                // 連弾はスライダーでなく体格から最適化: 肩が触れず腕が交差しない自然な間隔
-                safeDist = Math.max(0.52, Math.min(0.72,
-                    (personA.userData.torsoW + personB.userData.torsoW) * 1.15 + 0.08));
-            }
+            let safeDist = Math.max(
+                optimalDist(mode, personA.userData.torsoW, personB.userData.torsoW),
+                minSafeDist);
             
             displayDist = safeDist;
 
@@ -1712,7 +2006,7 @@
             personB.rotation.set(0, Math.PI, 0);
             displayDist = 1.1;
         } else if (mode === 'schoolRow') {
-            const safeDist = Math.max(dist, 0.75);
+            const safeDist = optimalDist(mode, personA.userData.torsoW, personB.userData.torsoW);
             displayDist = safeDist;
             personA.position.set(0, 0, -safeDist / 2); 
             personA.rotation.set(0, 0, 0);
@@ -1730,14 +2024,13 @@
         let shortestDist = displayDist;
         const widthHalfA = personA.userData.torsoW * 0.5;
         const widthHalfB = personB.userData.torsoW * 0.5;
-        if (mode === 'counter' || mode === 'bench' || mode === 'schoolSide' || mode === 'piano') {
+        if (mode === 'counter' || mode === 'bench' || mode === 'sofa' || mode === 'schoolSide' || mode === 'piano' || mode === 'meeting') {
             shortestDist = displayDist - (widthHalfA + widthHalfB);
         } else if (mode === 'faceToFace' || mode === 'schoolRow') {
             shortestDist = displayDist - (widthHalfA * 0.5 + widthHalfB * 0.5);
         }
         shortestDist = Math.max(0, shortestDist);
 
-        document.getElementById('distance-val').innerText = ` (${Math.round(shortestDist * 100)}cm)`;
 
         if (personA && personB) {
             personA.headParts.visible = true;
@@ -1753,6 +2046,8 @@
             <div class="info-row"><span class="info-label">📏 全長身長差</span><span class="info-value">${Math.abs(hA-hB).toFixed(1)}<span class="unit">cm</span></span></div>
             <div class="info-row"><span class="info-label">🪑 座高(目線)差</span><span class="info-value">${(Math.abs(hA - hB) * 0.55).toFixed(1)}<span class="unit">cm</span></span></div>
         `;
+        // 変更でパネルのスクロール位置が跳ねないよう保持位置へ戻す
+        if (window.__restorePanelScroll) window.__restorePanelScroll();
     }
 
     function animate() {
@@ -1766,10 +2061,13 @@
         
         if (currentView === '3rd') {
         rotation.x = Math.max(-Math.PI * 0.499, Math.min(Math.PI * 0.499, rotation.x));
+            // 縦画面でも机・椅子・二人が横幅に収まるよう、実効距離を広げる (横画面は不変)
+            const aspect = window.innerWidth / window.innerHeight;
+            const fitDist = camDist * (aspect < 1 ? Math.min(1.9, 0.82 / Math.max(aspect, 0.42)) : 1);
             camera.position.set(
-                centerPos.x + Math.sin(rotation.y) * camDist * Math.cos(rotation.x), 
-                centerPos.y + Math.sin(rotation.x) * camDist, 
-                centerPos.z + Math.cos(rotation.y) * camDist * Math.cos(rotation.x)
+                centerPos.x + Math.sin(rotation.y) * fitDist * Math.cos(rotation.x),
+                centerPos.y + Math.sin(rotation.x) * fitDist,
+                centerPos.z + Math.cos(rotation.y) * fitDist * Math.cos(rotation.x)
             );
             camera.lookAt(centerPos);
         } else {
@@ -1813,9 +2111,12 @@
             }
         }
 
-        // ピアノ連弾: 両手が声部の音の高さに合わせて鍵盤の上を移動し、発音の瞬間に少し沈む
-        // 弾いてる感 (二重奏シミュレーターと同仕様): 遠くの鍵盤へ移る手の弧 / 開きに応じた肘の逃げ / 打鍵の沈み込み強化 / 音域側への頭の向き / 声部の切り替わりでのうなずき
-        // 同期 (二重奏と同仕様): 動きの時計は75ms先行、押し込み (沈み) だけは別の時計で音の瞬間に合わせる。手は次の音へ先行ブレンドで動き、密集フレーズでは近い音の重心から弾く。平滑化は実時間ベース (フレームレート非依存)
+        // ピアノ連弾: ピアノシミュレーター (独奏) の弾き方を二人分へ移植。
+        // 手は音の高さに合わせて鍵盤上を移動し、発音直前に浮いて発音と同時に沈み跳ね返る。
+        // 胴体は音域重心・フレーズ弧・強拍・呼吸・休符で揺れ、肩は叩く側へ体重移動する。
+        // 目線は手元に追従し、フレーズの区切りで譜面・前へ移る。手はワールド固定で鍵盤を離れない。
+        // 同期: 動きの時計は75ms先行、押し込みだけは音の瞬間に合わせる。密集フレーズでは
+        // 近い音の重心から弾き、長い間隔では次の音へ先行ブレンドで移る。平滑化は実時間ベース。
         if (isPlayingMusic && audioCtx && personA && personB && document.getElementById('sittingMode').value === 'piano') {
             const rawSec = musicStarting ? 0 : audioCtx.currentTime - musicStartCtxTime;
             const beatPos = empSecToBeat(Math.min(rawSec + 0.075, EMP_TOTAL_SEC));
@@ -1827,16 +2128,13 @@
             if (lastEmpMotionCtx < 0) lastEmpMotionCtx = audioCtx.currentTime;
             const empDtF = Math.max(0.4, Math.min(6, (audioCtx.currentTime - lastEmpMotionCtx) * 60));
             lastEmpMotionCtx = audioCtx.currentTime;
+            pianoPerfGain += (1 - pianoPerfGain) * (1 - Math.pow(0.955, empDtF));
             if (beatPos >= 0) {
-                [[personA, 0, 'A'], [personB, 1, 'B']].forEach(([person, voice, pk]) => {
+                // まず二人の手の目標音を決める (手同士の間隔を保つため)
+                const players = [[personA, 0, 'A'], [personB, 1, 'B']].map(([person, voice, pk]) => {
                     const steps = PIANO_HAND_STEPS[voice];
                     let cur = null, nxt = null;
                     for (const st of steps) { if (st.onset <= beatPos) cur = st; else { nxt = st; break; } }
-                    let dip = 0;
-                    for (const st of steps) { if (st.onset > beatPosDip) break; const dd = beatPosDip - st.onset; if (dd < 0.6) dip = Math.max(dip, Math.exp(-dd / 0.12)); }
-                    const perf = pianoPerf[pk];
-                    if (!cur && !nxt) return;
-                    const preEntry = !cur;
                     const base = cur || nxt;
                     const blendPart = (which) => {
                         if (!cur || !nxt) return base[which];
@@ -1858,40 +2156,160 @@
                         if (dt < win) return cur[which] + (nxt[which] - cur[which]) * ((win - dt) / win);
                         return cur[which];
                     };
-                    const upUse = blendPart('up'), lowUse = blendPart('low');
-                    const upDepthUse = blendPart('upDepth'), lowDepthUse = blendPart('lowDepth');
-                    const upBlackUse = blendPart('upBlack'), lowBlackUse = blendPart('lowBlack');
-                    const centreX = osuwariKeyXForMidi((upUse + lowUse) / 2) - person.position.x;
-                    const tYaw = Math.max(-0.15, Math.min(0.15, centreX * 0.45));
-                    perf.yaw += (tYaw - perf.yaw) * (1 - Math.pow(0.92, empDtF));
-                    if (!preEntry && cur.onset !== perf.lastOnset) { perf.accent = 1; perf.lastOnset = cur.onset; }
-                    perf.accent *= Math.pow(0.93, empDtF);
-                    person.headParts.rotation.y = perf.yaw;
-                    person.headParts.rotation.x = 0.35 + 0.03 * perf.accent;
-                    [[person.arms[0], upUse, upDepthUse, upBlackUse, pk + '0'],
-                     [person.arms[1], lowUse, lowDepthUse, lowBlackUse, pk + '1']].forEach(([arm, avg, depthUse, blackUse, key]) => {
-                        const x = osuwariKeyXForMidi(avg) - person.position.x;
-                        const wantY = PIANO_HEIGHT - CHAIR_HEIGHT + 0.01 - osuwariSeatOffset + 0.008 * blackUse - 0.016 * dip;
-                        const want = new THREE.Vector3(x, wantY, depthUse - person.position.z);
-                        const S = arm.anchor.position;
-                        const d = want.sub(S);
-                        const dist = Math.min(d.length(), arm.totalLen * 0.99);
-                        const target = S.clone().addScaledVector(d.normalize(), dist);
-                        target.y = Math.max(target.y, wantY + 0.006);
-                        if (!pianoHandPos[key]) {
-                            const tipW = arm.elbow.localToWorld(new THREE.Vector3(0, -arm.foreLen, 0));
-                            pianoHandPos[key] = arm.anchor.parent.worldToLocal(tipW);
-                        }
-                        const jump = Math.hypot(target.x - pianoHandPos[key].x, target.z - pianoHandPos[key].z);
-                        if (jump > 0.02) target.y += Math.min(0.032, (jump - 0.02) * 0.22);
-                        const toT = target.clone().sub(pianoHandPos[key]);
-                        const dd2 = toT.length();
-                        if (dd2 > 1e-6) pianoHandPos[key].addScaledVector(toT.normalize(), Math.min(dd2 * (1 - Math.pow(0.45, empDtF)), 0.040 * empDtF));
-                        const reach = Math.min(1, Math.abs(x - S.x) / 0.30);
-                        const sideSign = S.x >= 0 ? 1 : -1;
-                        poseArmTo(arm, pianoHandPos[key], new THREE.Vector3(sideSign * (0.45 + 0.55 * reach), -0.30, -0.70));
-                    });
+                    return { person, voice, pk, cur, nxt, preEntry: !cur,
+                             upUse: blendPart('up'), lowUse: blendPart('low'),
+                             upDepthUse: blendPart('upDepth'), lowDepthUse: blendPart('lowDepth'),
+                             upBlackUse: blendPart('upBlack'), lowBlackUse: blendPart('lowBlack') };
                 });
+                // 両手が鍵盤上で入れ替わらないよう最低限の間隔 (約5半音) を保つ。
+                // 内側の手 (Aの下声とBの上声) 同士も交差・衝突させない。
+                for (const pl of players) {
+                    if (pl.upUse < pl.lowUse + 4.8) {
+                        const push = (pl.lowUse + 4.8 - pl.upUse) / 2;
+                        pl.upUse += push; pl.lowUse -= push;
+                    }
+                }
+                if (players[0].lowUse < players[1].upUse + 4.8) {
+                    const push = (players[1].upUse + 4.8 - players[0].lowUse) / 2;
+                    players[0].lowUse += push; players[1].upUse -= push;
+                    for (const pl of players) {
+                        if (pl.upUse < pl.lowUse + 4.8) pl.upUse = pl.lowUse + 4.8;
+                    }
+                }
+
+                for (const pl of players) {
+                    const { person, voice, pk, cur } = pl;
+                    const perf = pianoPerf[pk];
+                    const amp = pk === 'A' ? 0.82 : 0.68; // プリモは少し大きく、セコンドは控えめに
+                    const now = pianoPerfAtVoice(voice, beatPos);
+                    perf.now = now;
+                    perf.energySm += (now.energy - perf.energySm) * (1 - Math.pow(0.985, empDtF));
+                    const en = perf.energySm, relax = 1 - now.rest * 0.75;
+                    if (en >= 0.85) perf.climax = Math.min(1, perf.climax + 0.012 * empDtF);
+                    else perf.climax = Math.max(0, perf.climax - 0.01 * empDtF);
+                    if (now.breath > 0.55) perf.breath = Math.max(perf.breath, now.breath);
+                    if (!pl.preEntry && cur && cur.onset !== perf.lastOnset) {
+                        if (perf.lastOnset >= 0 && cur.onset - perf.lastOnset >= 1.5) perf.breath = 1;
+                        perf.lastOnset = cur.onset;
+                        perf.accent = 1;
+                        perf.weightUp = 1; perf.weightLow = 1;
+                    }
+
+                    // 胴体の揺れ (独奏版の係数を連弾用に少し抑えたもの)
+                    const relCentreX = Math.max(-0.28, Math.min(0.28, now.centreX - person.position.x));
+                    const weightDiff = perf.weightUp - perf.weightLow;
+                    const weightSum = perf.weightUp + perf.weightLow;
+                    const tAz = (-relCentreX * 0.15 + now.phraseArc * 0.034 * (0.35 + en)
+                        + 0.016 * weightDiff) * relax * amp;
+                    const tAx = ((0.008 + 0.068 * en + 0.027 * now.bounce * (0.4 + en)
+                        + 0.018 * perf.accent + 0.013 * weightSum) * relax
+                        - 0.031 * perf.breath - 0.027 * perf.climax) * amp;
+                    const tAy = Math.max(-0.07, Math.min(0.07,
+                        (relCentreX * 0.22 + now.phraseArc * 0.018) * relax)) * amp;
+                    const tShiftX = Math.max(-0.035, Math.min(0.035, relCentreX * 0.09 * relax)) * amp;
+                    const tShiftY = ((-0.015 * now.bounce * (0.4 + en) + 0.009 * perf.breath
+                        - 0.005 * en) * relax) * amp;
+                    const tShiftZ = ((0.020 * en + 0.009 * now.bounce) * relax
+                        - 0.011 * perf.breath) * amp;
+                    const L = 1 - Math.pow(0.97, empDtF), L7 = 1 - Math.pow(0.93, empDtF);
+                    perf.ax += (tAx - perf.ax) * L;
+                    perf.az += (tAz - perf.az) * L;
+                    perf.ay += (tAy - perf.ay) * L;
+                    perf.shiftX += (tShiftX - perf.shiftX) * L7;
+                    perf.shiftY += (tShiftY - perf.shiftY) * L;
+                    perf.shiftZ += (tShiftZ - perf.shiftZ) * L7;
+                    const G = pianoPerfGain;
+                    if (person.upperGroup) {
+                        person.upperGroup.rotation.set(perf.ax * G, perf.ay * G, perf.az * G);
+                        person.upperGroup.position.set(perf.shiftX * G, perf.shiftY * G, perf.shiftZ * G);
+                    }
+
+                    // 目線: 基本は手元に追従。フレーズ後半の区切りで譜面・前を見る
+                    // (二人が同時に顔を上げないようBは8拍ずらす)。
+                    const handCentreX = (osuwariKeyXForMidi(pl.upUse) + osuwariKeyXForMidi(pl.lowUse)) / 2
+                        - person.position.x;
+                    const phrasePos = ((beatPos + (pk === 'B' ? 8 : 0)) % 16 + 16) % 16;
+                    let gazeType = 'keys';
+                    if (phrasePos >= 13.2 && phrasePos < 15.2) gazeType = 'forward';
+                    else if (phrasePos >= 11.4 && phrasePos < 13.2) gazeType = 'score';
+                    if (now.rest > 0.5) gazeType = 'score';
+                    const tGazeYaw = gazeType === 'keys'
+                        ? Math.max(-0.38, Math.min(0.38, Math.atan2(handCentreX, 0.48)))
+                        : Math.max(-0.12, Math.min(0.12, relCentreX * 0.25));
+                    const tGazePitch = gazeType === 'keys' ? 0.07
+                        : gazeType === 'score' ? -0.16 : -0.27;
+                    const GL = 1 - Math.pow(0.90, empDtF);
+                    perf.gazeYaw += (tGazeYaw - perf.gazeYaw) * GL;
+                    perf.gazePitch += (tGazePitch - perf.gazePitch) * GL;
+                    perf.headYaw = perf.gazeYaw;
+                    perf.headPitch = perf.gazePitch;
+                    person.headParts.rotation.set(
+                        0.35 + ((0.014 + 0.040 * en + 0.032 * perf.accent) * relax
+                            - 0.026 * perf.breath - 0.032 * perf.climax) * amp * G
+                            + perf.gazePitch * G,
+                        (Math.max(-0.16, Math.min(0.16, relCentreX * 0.42)) * 0.45
+                            + perf.gazeYaw * 0.75) * G,
+                        0);
+
+                    // 両手: 手首の浮き/沈み/跳ね返り、肩の体重移動、肘の逃げ
+                    [[person.arms[0], 'up', pl.upUse, pl.upDepthUse, pl.upBlackUse, pk + '0', perf.weightUp],
+                     [person.arms[1], 'low', pl.lowUse, pl.lowDepthUse, pl.lowBlackUse, pk + '1', perf.weightLow]
+                    ].forEach(([arm, hand, avg, depthUse, blackUse, key, weight]) => {
+                        const wr = pianoWristAtHand(voice, hand, beatPosDip);
+                        const dip = pl.preEntry ? 0 : wr.dip;
+                        const lift = pl.preEntry ? 0 : wr.lift;
+                        const wristAccent = wr.accent;
+                        // 肩の体重移動: 叩く側の肩が沈んで外へ開く (手は鍵盤上に固定)
+                        const sideS0 = arm === person.arms[0] ? -1 : 1;
+                        const torsoH = person.userData.height * 0.37;
+                        arm.anchor.position.set(
+                            sideS0 * (person.userData.torsoW * 0.6 + 0.012 * weight + 0.006 * en),
+                            torsoH - person.userData.torsoW * 0.15 - 0.016 * weight - 0.006 * dip,
+                            0.010 * weight);
+                        const handHalf = person.userData.torsoW * 0.15;
+                        const wantY = PIANO_HEIGHT + handHalf + 0.002
+                            + 0.012 * blackUse - 0.0075 * dip + 0.020 * lift;
+                        const wantW = new THREE.Vector3(osuwariKeyXForMidi(avg), wantY, depthUse);
+                        person.upperGroup.updateWorldMatrix(true, false);
+                        const shoulderW = arm.anchor.getWorldPosition(new THREE.Vector3());
+                        const toWant = wantW.clone().sub(shoulderW);
+                        const distWant = toWant.length();
+                        const maxDist = arm.totalLen * 0.99;
+                        const targetW = distWant > maxDist
+                            ? shoulderW.clone().addScaledVector(toWant.normalize(), maxDist)
+                            : wantW.clone();
+                        if (targetW.y < wantY - 0.002) targetW.y = wantY - 0.002;
+                        if (!pianoHandPos[key]) {
+                            pianoHandPos[key] = arm.elbow.localToWorld(new THREE.Vector3(0, -arm.foreLen, 0));
+                        }
+                        // 遠くの鍵盤へ移るときは手を少し浮かせて弧を描く
+                        const jump = pianoHandPos[key].distanceTo(targetW);
+                        if (jump > 0.02) targetW.y += Math.min(0.032, (jump - 0.02) * 0.22);
+                        const toT = targetW.clone().sub(pianoHandPos[key]);
+                        const distT = toT.length();
+                        if (distT > 1e-6) pianoHandPos[key].addScaledVector(
+                            toT.normalize(),
+                            Math.min(distT * (1 - Math.pow(0.45, empDtF)), 0.040 * empDtF));
+                        const target = person.upperGroup.worldToLocal(pianoHandPos[key].clone());
+                        const S = arm.anchor.position;
+                        const reach = Math.min(1, Math.abs(target.x - S.x) / 0.30);
+                        const sideS = S.x >= 0 ? 1 : -1;
+                        const inwardRaw = ((S.x - target.x) * sideS) / 0.24;
+                        const inward = Math.max(0, Math.min(1, inwardRaw));
+                        const pole = new THREE.Vector3(
+                            sideS * (0.45 + 0.55 * reach + 0.55 * inward + 0.18 * en),
+                            -0.30 - 0.28 * dip + 0.38 * lift,
+                            -0.70 + 0.55 * inward - 0.12 * wristAccent);
+                        const dc = Math.max(0, Math.min(1, (inwardRaw - 0.9) / 0.6));
+                        if (dc > 0) pole.lerp(new THREE.Vector3(sideS * 0.35, 0.45, 1.0), dc);
+                        poseArmTo(arm, target, pole);
+                    });
+
+                    perf.accent *= Math.pow(0.93, empDtF);
+                    perf.breath *= Math.pow(0.965, empDtF);
+                    perf.weightUp *= Math.pow(0.94, empDtF);
+                    perf.weightLow *= Math.pow(0.94, empDtF);
+                }
             }
         }
 
@@ -1937,6 +2355,7 @@
         });
         window.addEventListener('touchmove', e => {
             if(!isDragging) return;
+            e.preventDefault();
             if (e.touches.length === 1 && previousTouch) {
                 const touch = e.touches[0]; 
                 move(touch.clientX - previousTouch.clientX, touch.clientY - previousTouch.clientY); 
@@ -1957,7 +2376,13 @@
     function switchView() {
         const order = ['3rd', 'A', 'B'];
         currentView = order[(order.indexOf(currentView) + 1) % order.length];
-        rotation.x = 0; rotation.y = 0; 
+        if (currentView === '3rd') {
+            // 三人称へ戻ったら初期アングル (正面、ピアノだけ斜め後ろ)
+            if (document.getElementById('sittingMode').value === 'piano') {
+                rotation.x = 0.36; rotation.y = 2.55;
+            } else { rotation.x = 0.32; rotation.y = 0; }
+        }
+        else { rotation.x = 0; rotation.y = 0; }
         if (camera) {
             camera.fov = 50;
             camera.updateProjectionMatrix();
@@ -1969,8 +2394,8 @@
         const nA = document.getElementById('nameA').value || 'A', nB = document.getElementById('nameB').value || 'B';
         const hA = parseFloat(document.getElementById('heightA').value) || 158.0, hB = parseFloat(document.getElementById('heightB').value) || 171.5;
         const modeName = {
-            'counter':'カウンター席','bench':'ベンチ席','faceToFace':'対面席',
-            'piano':'ピアノ連弾','schoolSide':'学校の席(横)','schoolRow':'学校の席(縦)'
+            'counter':'カウンター席','bench':'ベンチ席','sofa':'ソファ席','faceToFace':'対面席',
+            'piano':'ピアノ連弾','schoolSide':'学校の席(横)','schoolRow':'学校の席(縦)','meeting':'会議席'
         }[document.getElementById('sittingMode').value];
         window.open(`https://twitter.com/intent/tweet?text=${encodeURIComponent(`${nA}(${hA.toFixed(1)}cm)と${nB}(${hB.toFixed(1)}cm)の${modeName}座り体格差！\n#お座りシミュレーター`)}&url=${encodeURIComponent(window.location.href)}`, '_blank');
     }
