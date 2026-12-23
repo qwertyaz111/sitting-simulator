@@ -189,6 +189,14 @@
             /* スマホ表示で閉じた場合、右端の固定を解除してタイトルサイズへ収める */
             #ui-panel.collapsed { right: auto; }
         }
+        #front-btn {
+            position: absolute; bottom: 64px; right: 15px; z-index: 90;
+            background: rgba(0,0,0,0.7); color: white; border: none;
+            padding: 8px 16px; border-radius: 20px;
+            font-size: 12px; font-weight: bold; font-family: inherit;
+            cursor: pointer; -webkit-tap-highlight-color: transparent;
+        }
+        #front-btn:active { transform: scale(0.96); }
     </style>
 </head>
 <body>
@@ -321,6 +329,7 @@
 </script>
 <div class="crosshair" id="crosshair" style="display:none;"></div>
 <div id="canvas-container"></div>
+<button type="button" id="front-btn" onclick="resetFront()">↻ 正面から</button>
 
 <script type="module">
     import * as THREE from 'https://unpkg.com/three@0.158.0/build/three.module.js';
@@ -374,6 +383,7 @@
         window.updateScene = updateScene;
         window.setMode = setMode;
         window.switchView = switchView;
+        window.resetFront = resetFront;
         window.swapAB = swapAB;
         window.shareToX = shareToX;
         window.togglePianoMusic = togglePianoMusic;
@@ -2383,6 +2393,17 @@
             } else { rotation.x = 0.32; rotation.y = 0; }
         }
         else { rotation.x = 0; rotation.y = 0; }
+        if (camera) {
+            camera.fov = 50;
+            camera.updateProjectionMatrix();
+        }
+        updateScene();
+    }
+
+    function resetFront() {
+        // 正面 (目の前・少し上から) に戻す。ピアノでも正面 (ピアノ越しに二人を見る向き)
+        currentView = '3rd';
+        rotation.x = 0.32; rotation.y = 0;
         if (camera) {
             camera.fov = 50;
             camera.updateProjectionMatrix();
