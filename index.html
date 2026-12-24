@@ -1319,8 +1319,8 @@
 
         const hA = parseFloat(document.getElementById('heightA').value)||158, hB = parseFloat(document.getElementById('heightB').value)||171.5;
         const gA = document.getElementById('genderA').value, gB = document.getElementById('genderB').value;
-        const torsoWA = (gA === 'male' ? 0.26 : 0.21) * ((hA * 0.01)/1.7);
-        const torsoWB = (gB === 'male' ? 0.26 : 0.21) * ((hB * 0.01)/1.7);
+        const torsoWA = (gA === 'male' ? 0.26 : 0.21) * ((hA * 0.01 / 1.039)/1.7);
+        const torsoWB = (gB === 'male' ? 0.26 : 0.21) * ((hB * 0.01 / 1.039)/1.7);
         const bodyMinDist = (torsoWA + torsoWB) * 0.5; 
 
         let inputDist = optimalDist(mode, torsoWA, torsoWB);
@@ -1332,7 +1332,7 @@
         function createPianoBench(x, z) {
             const bench = new THREE.Group();
             // 二重奏シミュレーターと全く同じ配置: 背の高い方で座面高と前後位置を決める
-            const avgH = Math.max(0.8, Math.min(2.4, Math.max(hA, hB) * 0.01));
+            const avgH = Math.max(0.8, Math.min(2.4, Math.max(hA, hB) * 0.01 / 1.039));
             const seatTop = Math.max(0.40, Math.min(0.54, 0.03 + 0.2485 * avgH));
             osuwariSeatOffset = seatTop - CHAIR_HEIGHT;
             osuwariBenchZ = Math.max(-0.30, Math.min(-0.04, 0.22 - 0.221 * avgH));
@@ -1758,7 +1758,7 @@
 
     function createMannequin(color, heightCm, gender, name, role) {
         const group = new THREE.Group();
-        const h = heightCm * 0.01;
+        const h = heightCm * 0.01 / 1.039; // 頭頂（hの1.039倍）を入力身長に合わせる基準寸法
         const bodyMat = new THREE.MeshPhongMaterial({ color: color, transparent: true, opacity: 0.85 });
         const eyeMat = new THREE.MeshBasicMaterial({ color: 0x222222 });
 
