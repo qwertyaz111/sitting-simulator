@@ -611,32 +611,205 @@
         }));
     })();
 
-    // ピアノ連弾用: 声部ごとに発音点を上声/下声に分けた手の移動先
-    const PIANO_HAND_STEPS = { 0: [], 1: [] };
-    for (const v of [0, 1]) {
-        const byOnset = new Map();
-        for (const e of EMP_EVENTS) {
-            if (e[3] !== v) continue;
-            if (!byOnset.has(e[0])) byOnset.set(e[0], []);
-            byOnset.get(e[0]).push(e[1]);
-        }
-        PIANO_HAND_STEPS[v] = [...byOnset.entries()].sort((a, b) => a[0] - b[0]).map(([onset, notes]) => {
-            const sorted = [...notes].sort((a, b) => a - b);
-            const half = Math.ceil(sorted.length / 2);
-            const lower = sorted.slice(0, sorted.length - half || 1);
-            const upper = sorted.slice(sorted.length - half);
-            const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
-            const blackRatio = a => a.filter(n => osuwariIsBlackKey(n)).length / a.length;
-            const depthOf = b => PIANO_HAND_Z_WHITE + (PIANO_HAND_Z_BLACK - PIANO_HAND_Z_WHITE) * b;
-            let up = avg(upper), low = avg(lower);
-            let upBlack = blackRatio(upper), lowBlack = blackRatio(lower);
-            if (sorted.length === 1) {
-                if (v === 0) { low = up - 12; lowBlack = upBlack; }
-                else { up = low + 12; upBlack = lowBlack; }
+    // ===== ピアノ奏法モデル (二重奏試作から移植): 指番号を曲全体で決め、手の中心を腕先が運ぶ =====
+    // 連弾は声部0 (プリモ=A)・声部1 (セコンド=B) の各声部を両手で弾くため、まず発音点ごとに
+    // 音を両手へ分ける (従来の分け方と同じ: 上半分=右手・下半分=左手。単音はプリモ右手/
+    // セコンド左手で、もう一方の手はその発音点では弾かず鍵盤の上で待つ)。そのうえで手ごとに
+    // 二重奏試作の planPianoHands と同じ動的計画法で指番号を決め、手の中心 (白鍵単位) を得る。
+    // 手のひら・指の造形は追加しない (マネキンの形・比率は不変)。
+    const OSUWARI_PIANO_WHITE_W = 0.0236;
+    const OSUWARI_WHITE_U = midi => -osuwariKeyCenterX(midi) / OSUWARI_PIANO_WHITE_W; // 高音ほど大きい (白鍵1本=1)
+    const osuwariFingerOff = (hand, f) => (hand === 'rh' ? 1 : -1) * (f - 3 - (f === 1 ? 0.2 : 0));
+    function osuwariSmoothStep01(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
+    function osuwariClamp01(x) { return Math.max(0, Math.min(1, x)); }
+    function osuwariFingerCombos(n) {
+        const out = [];
+        const rec = (startF, acc) => {
+            if (acc.length === n) { out.push(acc.slice()); return; }
+            for (let f = startF; f <= 5; f++) { acc.push(f); rec(f + 1, acc); acc.pop(); }
+        };
+        rec(1, []);
+        return out;
+    }
+    // 手は5本指。6音以上の和音は両端を残して間引く (鍵はすべて沈む)
+    function osuwariFiveOf(notes) {
+        if (notes.length <= 5) return notes;
+        return [0, 1, 2, 3, 4].map(i => notes[Math.round(i * (notes.length - 1) / 4)]);
+    }
+    const PIANO_HAND_PLANS = { 0: { rh: [], lh: [] }, 1: { rh: [], lh: [] } };
+    function planOsuwariPianoHands() {
+        for (const voice of [0, 1]) {
+            const byOnset = new Map();
+            for (const e of EMP_EVENTS) {
+                if (e[3] !== voice) continue;
+                if (!byOnset.has(e[0])) byOnset.set(e[0], []);
+                byOnset.get(e[0]).push({ midi: Math.max(21, Math.min(108, e[1])), dur: e[2] });
             }
-            return { onset, up, low, upDepth: depthOf(upBlack), lowDepth: depthOf(lowBlack),
-                     upBlack, lowBlack, upCount: upper.length, lowCount: lower.length };
+            const handSteps = { rh: [], lh: [] };
+            for (const [onset, ns] of [...byOnset.entries()].sort((a, b) => a[0] - b[0])) {
+                const sorted = [...ns].sort((a, b) => a.midi - b.midi);
+                const half = Math.ceil(sorted.length / 2);
+                const split = sorted.length === 1
+                    ? (voice === 0 ? { rh: sorted, lh: [] } : { rh: [], lh: sorted })
+                    : { rh: sorted.slice(sorted.length - half),
+                        lh: sorted.slice(0, sorted.length - half) };
+                for (const hand of ['rh', 'lh']) {
+                    if (!split[hand].length) continue;
+                    const notes = osuwariFiveOf(split[hand]).map(n => ({
+                        midi: n.midi, u: OSUWARI_WHITE_U(n.midi),
+                        black: osuwariIsBlackKey(n.midi),
+                        end: empBeatToSec(onset + n.dur) }));
+                    handSteps[hand].push({ onset: onset, t: empBeatToSec(onset), notes: notes });
+                }
+            }
+            for (const hand of ['rh', 'lh']) {
+                const steps = handSteps[hand];
+                const sign = hand === 'rh' ? 1 : -1;
+                let prevLayer = null;
+                const layers = [];
+                steps.forEach((st, i) => {
+                    const layer = osuwariFingerCombos(st.notes.length).map(comb => {
+                        const fingers = sign > 0 ? comb : comb.slice().reverse();
+                        let own = 0, centre = 0;
+                        st.notes.forEach((n, k) => {
+                            const f = fingers[k];
+                            centre += n.u - osuwariFingerOff(hand, f);
+                            if (n.black) own += f === 1 ? 1.5 : f === 5 ? 0.8 : 0;
+                            own += f === 4 ? 0.25 : f === 5 ? 0.15 : 0;
+                            for (let j = 0; j < k; j++) {
+                                const want = Math.abs(f - fingers[j]), got = Math.abs(n.u - st.notes[j].u);
+                                own += 0.25 * Math.abs(got - want) + Math.max(0, got - want - 3) * 1.5;
+                            }
+                        });
+                        centre /= st.notes.length;
+                        const state = { fingers: fingers, centre: centre, cost: own, back: null, cross: false };
+                        if (!prevLayer) return state;
+                        const p = steps[i - 1], dt = Math.max(0.05, st.t - p.t);
+                        let best = Infinity;
+                        for (const q of prevLayer) {
+                            let move = Math.abs(centre - q.centre) * 0.6 * (1 + 0.25 / dt), extra = 0, cross = false;
+                            if (p.notes.length === 1 && st.notes.length === 1) {
+                                const a = p.notes[0], b = st.notes[0], fa = q.fingers[0], fb = fingers[0];
+                                const up = (b.u - a.u) * sign;            // 親指から小指の向きへ進む量
+                                if (fa === fb && a.midi !== b.midi) extra += 2.5;
+                                else if (a.midi === b.midi && fa !== fb) extra += 0.4;
+                                else if (up > 0 && fb < fa || up < 0 && fb > fa) {
+                                    // 親指くぐり / 指越えだけが自然な交差
+                                    const under = up > 0 && fb === 1 && fa >= 2 && fa <= 4;
+                                    const over = up < 0 && fa === 1 && fb >= 2 && fb <= 4;
+                                    if ((under || over) && Math.abs(up) <= 3) { move *= 0.3; extra += 0.6; cross = true; }
+                                    else extra += 4;
+                                }
+                            }
+                            const c = q.cost + move + extra;
+                            if (c < best) { best = c; state.back = q; state.cross = cross; }
+                        }
+                        state.cost += best;
+                        return state;
+                    });
+                    layers.push(layer); prevLayer = layer;
+                });
+                let sel = prevLayer && prevLayer.reduce((a, b) => (b.cost < a.cost ? b : a));
+                for (let i = steps.length - 1; i >= 0; i--) {
+                    const st = steps[i];
+                    st.centre = sel.centre; st.cross = sel.cross;
+                    st.notes.forEach((n, k) => { n.finger = sel.fingers[k]; });
+                    st.black = st.notes.filter(n => n.black).length / st.notes.length;
+                    sel = sel.back;
+                }
+                PIANO_HAND_PLANS[voice][hand] = steps;
+            }
+        }
+    }
+    // 時刻 sec の手の位置 (白鍵単位の中心・黒鍵寄り・跳躍の弧・打鍵中の指の偏り)。
+    // 弾く音のない間は前の位置で待ち、近い移動と親指くぐりは滑らかに、跳躍は直前に弧を描く。
+    function osuwariPianoHandState(voice, hand, sec) {
+        const steps = PIANO_HAND_PLANS[voice][hand];
+        if (!steps.length) return { centre: hand === 'rh' ? OSUWARI_WHITE_U(72) : OSUWARI_WHITE_U(48),
+                                    black: 0, arc: 0, lean: 0, legato: 0, staccato: 0, i: -1, idle: true };
+        let lo = 0, hi = steps.length;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (steps[m].t <= sec) lo = m + 1; else hi = m; }
+        const i = lo - 1, cur = steps[Math.max(0, i)], nxt = steps[i + 1];
+        let centre = cur.centre, black = cur.black, arc = 0, legato = 0, staccato = 0;
+        if (i >= 0 && nxt) {
+            const gap = nxt.t - cur.t, far = Math.abs(nxt.centre - cur.centre);
+            const win = far <= 1.5 || nxt.cross || gap < 0.22 ? gap : Math.min(0.45, Math.max(0.13, gap * 0.55));
+            const q = osuwariSmoothStep01((sec - (nxt.t - win)) / Math.max(0.02, win));
+            centre += (nxt.centre - cur.centre) * q;
+            black += (nxt.black - cur.black) * q;
+            if (far > 2.5 && !nxt.cross) arc = Math.sin(Math.PI * q) * Math.min(0.030, (far - 2) * 0.004);
+            legato = osuwariClamp01((0.34 - gap) / 0.16);
+        }
+        let lean = 0;
+        if (i >= 0) {
+            const age = sec - cur.t;
+            lean = cur.notes.reduce((a, n) => a + osuwariFingerOff(hand, n.finger), 0) / cur.notes.length
+                * Math.exp(-age / 0.30);
+            const len = Math.max(...cur.notes.map(n => n.end)) - cur.t;
+            if (nxt && len / Math.max(0.05, nxt.t - cur.t) < 0.6 && age > len * 0.3)
+                staccato = Math.sin(Math.PI * osuwariClamp01((age - len * 0.3) / Math.max(0.08, (nxt.t - cur.t) * 0.6)));
+        }
+        // 連弾では片手だけが長く弾く間、もう一方は待機になる。間隔調整で退く側を決めるため、
+        // 自分の音が終わって少し経った手 (次の音へ向かう途中も含む) に印を付ける。
+        const idle = i < 0 || sec > Math.max(...cur.notes.map(n => n.end)) + 0.30;
+        return { centre: centre, black: black, arc: arc, lean: lean, legato: legato,
+                 staccato: staccato, i: i, idle: idle };
+    }
+    // 手同士の最低間隔を保つ: 同じ人の両手は白鍵3.2本分 (二重奏と同じ)、
+    // 内側の手 (Aの左手とBの右手) 同士は従来の約5半音=白鍵2.8本分。
+    // 4つの手は高音側から A右手・A左手・B右手・B左手 の順に並ぶので、間隔の条件は
+    // この順序の鎖として一括で解く (待機している手は軽い重みで大きく退き、
+    // 弾いている手は音の位置からなるべく動かさない)。
+    function osuwariSeparatePianoHands(statesA, statesB) {
+        const hands = [statesA.rh, statesA.lh, statesB.rh, statesB.lh];
+        const gaps = [0, 3.2, 6.0, 9.2]; // A右手からの最低間隔の累積 (白鍵単位)
+        const blocks = hands.map((hand, i) => {
+            const w = hand.idle ? 0.05 : 1;
+            return { idx: [i], w: w, sum: w * (hand.centre + gaps[i]) };
         });
+        for (let i = 0; i < blocks.length - 1;) {
+            const a = blocks[i], b = blocks[i + 1];
+            if (a.sum / a.w < b.sum / b.w) {
+                a.idx.push(...b.idx); a.w += b.w; a.sum += b.sum;
+                blocks.splice(i + 1, 1);
+                if (i > 0) i--;
+            } else i++;
+        }
+        for (const block of blocks) {
+            const z = block.sum / block.w;
+            for (const i of block.idx) hands[i].centre = z - gaps[i];
+        }
+    }
+    // 待機時: 最初の音の位置で鍵盤の上に腕先を置いて待つ (二重奏試作の restPianoHands を二人分へ)。
+    // 高さはお座りの前腕の厚み (handHalf) 基準のまま、奥行きは二重奏と同じく手前へ少し引く。
+    // 手同士の間隔は演奏中と同じだけ保つ (最初の音が近い手同士が待機中に重ならないよう)。
+    function restOsuwariPianoHands() {
+        if (!personA || !personB) return;
+        const centres = { A: {}, B: {} };
+        for (const [pk, voice] of [['A', 0], ['B', 1]]) {
+            for (const hand of ['rh', 'lh']) {
+                const first = PIANO_HAND_PLANS[voice][hand][0];
+                centres[pk][hand] = { centre: first ? first.centre
+                    : OSUWARI_WHITE_U(hand === 'rh' ? 72 : 48), idle: true };
+            }
+        }
+        osuwariSeparatePianoHands(centres.A, centres.B);
+        for (const [person, pk] of [[personA, 'A'], [personB, 'B']]) {
+            const hk = person.userData.height / 1.715;
+            const handHalf = person.userData.torsoW * 0.15;
+            for (const [hand, i] of [['rh', 0], ['lh', 1]]) {
+                const arm = person.arms[i];
+                const goal = new THREE.Vector3(-centres[pk][hand].centre * OSUWARI_PIANO_WHITE_W,
+                    PIANO_HEIGHT + handHalf + 0.002, PIANO_HAND_Z_WHITE - 0.020 * hk);
+                const key = pk + i;
+                if (!pianoHandPos[key]) pianoHandPos[key] = goal.clone();
+                else pianoHandPos[key].lerp(goal, 0.12);
+                person.upperGroup.updateWorldMatrix(true, false);
+                const side = arm.anchor.position.x >= 0 ? 1 : -1;
+                poseArmTo(arm, person.upperGroup.worldToLocal(pianoHandPos[key].clone()),
+                          new THREE.Vector3(side * 0.6, -0.3, -0.7));
+            }
+        }
     }
     let pianoHandPos = {}; // key -> ワールド座標 (体の揺れで鍵盤からずれないよう)
     // ===== ピアノシミュレーターの弾き方を連弾へ移植 =====
@@ -711,14 +884,15 @@
     }
     // 手首: 発音直前の浮き -> 沈み (底は発音と同時) -> 跳ね返り。和音/強拍ほど大きく
     function pianoWristAtHand(voice, hand, beat) {
-        const steps = PIANO_HAND_STEPS[voice] || [];
+        const handKey = hand === 'up' ? 'rh' : hand === 'low' ? 'lh' : hand;
+        const steps = (PIANO_HAND_PLANS[voice] && PIANO_HAND_PLANS[voice][handKey]) || [];
         let dip = 0, lift = 0, accent = 0.45;
         for (const st of steps) {
             if (st.onset > beat + 1) break;
             const ddSec = empBeatToSec(beat) - empBeatToSec(st.onset);
             if (ddSec < -0.30 || ddSec >= 0.65) continue;
             const beatInBar = ((st.onset % 4) + 4) % 4;
-            const count = hand === 'up' ? st.upCount : st.lowCount;
+            const count = st.notes.length;
             const acc = Math.min(1.25, 0.45 + (count || 1) * 0.16
                 + (beatInBar < 0.01 ? 0.30 : Math.abs(beatInBar - 2) < 0.01 ? 0.16 : 0));
             if (ddSec >= 0) {
@@ -1202,6 +1376,9 @@
         } return o; },
         perf: () => ({ A: pianoPerf.A.now, B: pianoPerf.B.now, gain: pianoPerfGain }),
         wrist: pianoWristAtHand, perfAt: pianoPerfAtVoice,
+        handState: osuwariPianoHandState,
+        planCounts: () => ({ A: { rh: PIANO_HAND_PLANS[0].rh.length, lh: PIANO_HAND_PLANS[0].lh.length },
+                             B: { rh: PIANO_HAND_PLANS[1].rh.length, lh: PIANO_HAND_PLANS[1].lh.length } }),
         gaze: () => ({ A: { type: pianoPerf.A.gazeType, yaw: pianoPerf.A.gazeYaw,
                             pitchOffset: pianoPerf.A.gazePitch, headPitch: pianoPerf.A.headPitch,
                             head: personA ? [personA.headParts.rotation.x, personA.headParts.rotation.y] : null },
@@ -1277,6 +1454,7 @@
         const lo = Math.floor(m), hi = Math.min(108, lo + 1);
         return osuwariKeyCenterX(lo) + (osuwariKeyCenterX(hi) - osuwariKeyCenterX(lo)) * (m - lo);
     }
+    planOsuwariPianoHands(); // 鍵中心 (OSUWARI_WHITES) が要るため、ここで運指計画を作る
 
     // 二人の距離はスライダーでなく、モードと体格 (胴体幅) から最適化する
     function optimalDist(mode, torsoWA, torsoWB) {
@@ -2152,12 +2330,16 @@
             }
         }
 
-        // ピアノ連弾: ピアノシミュレーター (独奏) の弾き方を二人分へ移植。
-        // 手は音の高さに合わせて鍵盤上を移動し、発音直前に浮いて発音と同時に沈み跳ね返る。
-        // 胴体は音域重心・フレーズ弧・強拍・呼吸・休符で揺れ、肩は叩く側へ体重移動する。
+        // ピアノ連弾: 腕の動きは二重奏試作の運指計画ベース (手の中心+lean、レガート時手首静か、
+        // スタッカート跳ね、跳躍arc、待機時は鍵盤上で待つ) をA・B両方へ移植。
+        // 胴体は音域重心・フレーズ弧・強拍・呼吸・休符で揺れ、肩は叩く側へ体重移動する (従来通り)。
         // 目線は演奏中ずっと手元に追従する (譜面・前・相手を見る配分はない)。手はワールド固定で鍵盤を離れない。
-        // 同期: 動きの時計は75ms先行、押し込みだけは音の瞬間に合わせる。密集フレーズでは
-        // 近い音の重心から弾き、長い間隔では次の音へ先行ブレンドで移る。平滑化は実時間ベース。
+        // 同期: 胴体・目線の時計は75ms先行、押し込みだけは音の瞬間に合わせる (従来通り)。
+        // 手の中心は二重奏と同じく発音25ms先行の時刻+35msで引き、平滑化は実時間ベース。
+        if (personA && personB && !(isPlayingMusic && audioCtx)
+                && document.getElementById('sittingMode').value === 'piano') {
+            restOsuwariPianoHands();
+        }
         if (isPlayingMusic && audioCtx && personA && personB && document.getElementById('sittingMode').value === 'piano') {
             const rawSec = musicStarting ? 0 : audioCtx.currentTime - musicStartCtxTime;
             const beatPos = empSecToBeat(Math.min(rawSec + 0.075, EMP_TOTAL_SEC));
@@ -2171,52 +2353,20 @@
             lastEmpMotionCtx = audioCtx.currentTime;
             pianoPerfGain += (1 - pianoPerfGain) * (1 - Math.pow(0.955, empDtF));
             if (beatPos >= 0) {
-                // まず二人の手の目標音を決める (手同士の間隔を保つため)
+                // まず二人の手の位置を運指計画から決める (手同士の間隔を保つため)。
+                // 胴体アクセント用の cur は従来通り声部全体の発音点で引く。
+                const handSec = Math.max(0, Math.min(rawSec + 0.025, EMP_TOTAL_SEC));
                 const players = [[personA, 0, 'A'], [personB, 1, 'B']].map(([person, voice, pk]) => {
-                    const steps = PIANO_HAND_STEPS[voice];
+                    const steps = PIANO_PERF_DATA[voice].steps;
                     let cur = null, nxt = null;
                     for (const st of steps) { if (st.onset <= beatPos) cur = st; else { nxt = st; break; } }
-                    const base = cur || nxt;
-                    const blendPart = (which) => {
-                        if (!cur || !nxt) return base[which];
-                        const gapSec = empBeatToSec(nxt.onset) - empBeatToSec(cur.onset);
-                        if (gapSec < 0.22) {
-                            const nowSec = empBeatToSec(beatPos);
-                            let sw = 0, sa = 0;
-                            for (const st of steps) {
-                                const d = empBeatToSec(st.onset) - nowSec;
-                                if (d < -0.03) continue;
-                                if (d > 0.24) break;
-                                const w = Math.exp(-Math.max(0, d) / 0.10);
-                                sw += w; sa += w * st[which];
-                            }
-                            return sw > 0 ? sa / sw : cur[which];
-                        }
-                        const dt = empBeatToSec(nxt.onset) - empBeatToSec(beatPos);
-                        const win = Math.min(0.45, Math.max(0.13, gapSec * 0.55));
-                        if (dt < win) return cur[which] + (nxt[which] - cur[which]) * ((win - dt) / win);
-                        return cur[which];
-                    };
                     return { person, voice, pk, cur, nxt, preEntry: !cur,
-                             upUse: blendPart('up'), lowUse: blendPart('low'),
-                             upDepthUse: blendPart('upDepth'), lowDepthUse: blendPart('lowDepth'),
-                             upBlackUse: blendPart('upBlack'), lowBlackUse: blendPart('lowBlack') };
+                             states: { rh: osuwariPianoHandState(voice, 'rh', handSec + 0.035),
+                                       lh: osuwariPianoHandState(voice, 'lh', handSec + 0.035) } };
                 });
-                // 両手が鍵盤上で入れ替わらないよう最低限の間隔 (約5半音) を保つ。
-                // 内側の手 (Aの下声とBの上声) 同士も交差・衝突させない。
-                for (const pl of players) {
-                    if (pl.upUse < pl.lowUse + 4.8) {
-                        const push = (pl.lowUse + 4.8 - pl.upUse) / 2;
-                        pl.upUse += push; pl.lowUse -= push;
-                    }
-                }
-                if (players[0].lowUse < players[1].upUse + 4.8) {
-                    const push = (players[1].upUse + 4.8 - players[0].lowUse) / 2;
-                    players[0].lowUse += push; players[1].upUse -= push;
-                    for (const pl of players) {
-                        if (pl.upUse < pl.lowUse + 4.8) pl.upUse = pl.lowUse + 4.8;
-                    }
-                }
+                // 両手が鍵盤上で入れ替わらないよう最低限の間隔を保つ (待機している手が退く)。
+                osuwariSeparatePianoHands(players[0].states, players[1].states);
+
 
                 for (const pl of players) {
                     const { person, voice, pk, cur } = pl;
@@ -2282,8 +2432,10 @@
                     }
                     if (handWSum > 0) handPt.divideScalar(handWSum);
                     else handPt.set(
-                        (osuwariKeyXForMidi(pl.upUse) + osuwariKeyXForMidi(pl.lowUse)) / 2,
-                        PIANO_HEIGHT + 0.01, (pl.upDepthUse + pl.lowDepthUse) / 2);
+                        -(pl.states.rh.centre + pl.states.lh.centre) / 2 * OSUWARI_PIANO_WHITE_W,
+                        PIANO_HEIGHT + 0.01,
+                        PIANO_HAND_Z_WHITE + (PIANO_HAND_Z_BLACK - PIANO_HAND_Z_WHITE)
+                            * (pl.states.rh.black + pl.states.lh.black) / 2);
                     const headW = person.headParts.getWorldPosition(new THREE.Vector3());
                     const gazeD = handPt.sub(headW);
                     const tGazeYaw = Math.max(-0.55, Math.min(0.55,
@@ -2303,13 +2455,16 @@
                         perf.gazeYaw * G,
                         0);
 
-                    // 両手: 手首の浮き/沈み/跳ね返り、肩の体重移動、肘の逃げ
-                    [[person.arms[0], 'up', pl.upUse, pl.upDepthUse, pl.upBlackUse, pk + '0', perf.weightUp],
-                     [person.arms[1], 'low', pl.lowUse, pl.lowDepthUse, pl.lowBlackUse, pk + '1', perf.weightLow]
-                    ].forEach(([arm, hand, avg, depthUse, blackUse, key, weight]) => {
+                    // 両手: 運指計画の手の中心へ腕先を運ぶ。速いレガートは指が仕事をして
+                    // 手首は静か (quiet)、和音・単音は手首を上げてから腕の重さを落とす。
+                    // スタッカートは跳ね、跳躍はarcで浮く。肩の体重移動と肘の逃げは従来通り。
+                    [[person.arms[0], 'rh', pk + '0', perf.weightUp],
+                     [person.arms[1], 'lh', pk + '1', perf.weightLow]
+                    ].forEach(([arm, hand, key, weight]) => {
+                        const hs = pl.states[hand];
                         const wr = pianoWristAtHand(voice, hand, beatPosDip);
-                        const dip = pl.preEntry ? 0 : wr.dip;
-                        const lift = pl.preEntry ? 0 : wr.lift;
+                        const dip = hs.i < 0 ? 0 : wr.dip;   // まだ出番のない手は待つだけ
+                        const lift = hs.i < 0 ? 0 : wr.lift;
                         const wristAccent = wr.accent;
                         // 肩の体重移動: 叩く側の肩が沈んで外へ開く (手は鍵盤上に固定)
                         const sideS0 = arm === person.arms[0] ? -1 : 1;
@@ -2319,9 +2474,17 @@
                             torsoH - person.userData.torsoW * 0.15 - 0.016 * weight - 0.006 * dip,
                             0.010 * weight);
                         const handHalf = person.userData.torsoW * 0.15;
+                        const hk = person.userData.height / 1.715;
+                        const quiet = 1 - 0.7 * hs.legato;
+                        const depthZ = PIANO_HAND_Z_WHITE + (PIANO_HAND_Z_BLACK - PIANO_HAND_Z_WHITE) * hs.black;
+                        // 高さの基準だけお座りの前腕の厚み (handHalf) に合わせ、動きの量は二重奏通り。
+                        // 奥行きも二重奏と同じく鍵の接触点から手前へ少し引く。
                         const wantY = PIANO_HEIGHT + handHalf + 0.002
-                            + 0.012 * blackUse - 0.0075 * dip + 0.020 * lift;
-                        const wantW = new THREE.Vector3(osuwariKeyXForMidi(avg), wantY, depthUse);
+                            + (0.026 * lift - 0.016 * dip) * quiet
+                            + 0.016 * hs.staccato + hs.arc + 0.008 * hs.black;
+                        const wantW = new THREE.Vector3(
+                            -(hs.centre + 0.30 * hs.lean * Math.min(1, Math.abs(hs.lean))) * OSUWARI_PIANO_WHITE_W,
+                            wantY, depthZ - 0.020 * hk);
                         person.upperGroup.updateWorldMatrix(true, false);
                         const shoulderW = arm.anchor.getWorldPosition(new THREE.Vector3());
                         const toWant = wantW.clone().sub(shoulderW);
@@ -2334,14 +2497,12 @@
                         if (!pianoHandPos[key]) {
                             pianoHandPos[key] = arm.elbow.localToWorld(new THREE.Vector3(0, -arm.foreLen, 0));
                         }
-                        // 遠くの鍵盤へ移るときは手を少し浮かせて弧を描く
-                        const jump = pianoHandPos[key].distanceTo(targetW);
-                        if (jump > 0.02) targetW.y += Math.min(0.032, (jump - 0.02) * 0.22);
+                        // 跳躍の浮きは運指計画のarcで事前に作る。腕先は遅れを少なく追従させる (二重奏通り)
                         const toT = targetW.clone().sub(pianoHandPos[key]);
                         const distT = toT.length();
                         if (distT > 1e-6) pianoHandPos[key].addScaledVector(
                             toT.normalize(),
-                            Math.min(distT * (1 - Math.pow(0.45, empDtF)), 0.040 * empDtF));
+                            Math.min(distT * (1 - Math.pow(0.35, empDtF)), 0.070 * empDtF));
                         const target = person.upperGroup.worldToLocal(pianoHandPos[key].clone());
                         const S = arm.anchor.position;
                         const reach = Math.min(1, Math.abs(target.x - S.x) / 0.30);
