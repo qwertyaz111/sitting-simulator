@@ -2090,11 +2090,13 @@
     function animate() {
         requestAnimationFrame(animate);
         // 三人称は床ドン式：二人の胴体の中心を注視点にし、距離を保って回る
-            personA.updateWorldMatrix(true, true);
-            personB.updateWorldMatrix(true, true);
-            const torsoAWorldPos = personA.torsoParts.getWorldPosition(new THREE.Vector3());
-            const torsoBWorldPos = personB.torsoParts.getWorldPosition(new THREE.Vector3());
-            const centerPos = new THREE.Vector3().addVectors(torsoAWorldPos, torsoBWorldPos).multiplyScalar(0.5);
+            // 全体三人称は床ドン式の固定注視点: 静止時の胴体中心から求め、
+            // ピアノ演奏時の上体の揺れに注視点を追従させない（画面全体の揺れ防止）。
+            const torsoCenter = person => new THREE.Vector3(
+                person.position.x,
+                person.position.y + person.bodyGroup.position.y + person.userData.height * 0.185,
+                person.position.z);
+            const centerPos = new THREE.Vector3().addVectors(torsoCenter(personA), torsoCenter(personB)).multiplyScalar(0.5);
         
         if (currentView === '3rd') {
         rotation.x = Math.max(-Math.PI * 0.499, Math.min(Math.PI * 0.499, rotation.x));
@@ -2126,31 +2128,12 @@
             Math.cos(rotation.y) * Math.cos(_pitch)
         );
         const _camLocal = new THREE.Vector3(0, _centerY, 0).addScaledVector(_dirLocal, _headR);
-        if (document.getElementById('sittingMode').value === 'piano') {
-            // 一人称は常に揺れなし (安定): 基準の頭姿勢 (俯き基準+手元への目線) から
-            // カメラ行列を組み、上体の揺れ・呼吸・アクセントの成分は入れない。
-            // 目線の向きとドラッグでの見回しは保ち、演奏の動き自体は変えない。
-            const _perf = pianoPerf[currentView];
-            const _gazeHead = new THREE.Euler(
-                PIANO_HEAD_PITCH + _perf.gazePitch * pianoPerfGain,
-                _perf.gazeYaw * pianoPerfGain, 0);
-            const _one = new THREE.Vector3(1, 1, 1);
-            const _baseMatrix = new THREE.Matrix4().compose(
-                    self.position, new THREE.Quaternion().setFromEuler(self.rotation), _one)
-                .multiply(new THREE.Matrix4().compose(
-                    self.bodyGroup.position, new THREE.Quaternion(), _one))
-                .multiply(new THREE.Matrix4().compose(
-                    self.headParts.position,
-                    new THREE.Quaternion().setFromEuler(_gazeHead), _one));
-            camera.position.copy(_camLocal.clone().applyMatrix4(_baseMatrix));
-            const _dirWorld = _dirLocal.clone().transformDirection(_baseMatrix);
-            camera.lookAt(camera.position.clone().add(_dirWorld));
-        } else {
-            self.headParts.updateWorldMatrix(true, false);
-            camera.position.copy(self.headParts.localToWorld(_camLocal));
-            const _dirWorld = _dirLocal.clone().transformDirection(self.headParts.matrixWorld);
-            camera.lookAt(camera.position.clone().add(_dirWorld));
-        }
+        // 頭の実姿勢からカメラを組む: ピアノ演奏時の上体の揺れ・呼吸・
+        // アクセントと手元への目線に一人称視点も引っ張られる。
+        self.headParts.updateWorldMatrix(true, false);
+        camera.position.copy(self.headParts.localToWorld(_camLocal));
+        const _dirWorld = _dirLocal.clone().transformDirection(self.headParts.matrixWorld);
+        camera.lookAt(camera.position.clone().add(_dirWorld));
     
     }
 
