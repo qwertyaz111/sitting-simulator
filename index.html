@@ -1900,18 +1900,31 @@
         // 座面だけ左右2つに分かれ、各座面の下のX字昇降金具で
         // 左右それぞれ独立に高さ調節できる。
         // 全体の幅1.00m・奥行き・位置は元のベンチのままで、座面間に4cmの隙間。
-        // 座面高は各人の身長から自動で決まる
-        // (二重奏シミュレーターの座面高の決め方を各人ごとに適用)。
+        // 座面高は各人の身長から自動で決まる。鍵盤の高さは固定なので、
+        // 背が高い側ほど座面は低く、背が低い側ほど高くする
+        // (二重奏シミュレーターの座面高の決め方 seatY=0.655-0.13h を各人ごとに適用。
+        // 165cmで約0.45m、範囲0.40〜0.54m)。
+        // ベンチ全体の前後位置は1台共通なので、二人それぞれの最適位置
+        // (右足をペダル足首 world z=0.335・高さ約0.073m に置いて膝内角約125度)
+        // の平均を基本にし、Bのペダル足が届く範囲 (膝内角140度まで) より
+        // 後ろへは下げない。背が高い二人ほど後ろへ、低い二人ほど前へ寄る。
         function createPianoBench(x, z) {
             const seatTopFor = (hCm) => {
                 const h = Math.max(0.8, Math.min(2.4, hCm * 0.01 / 1.039));
-                return Math.max(0.40, Math.min(0.54, 0.03 + 0.2485 * h));
+                return Math.max(0.40, Math.min(0.54, 0.655 - 0.13 * h));
+            };
+            const benchZFor = (hCm, kneeDeg) => {
+                const h = Math.max(0.8, Math.min(2.4, hCm * 0.01 / 1.039));
+                const hipY = seatTopFor(hCm) + 0.035, legH = 0.45 * h;
+                const d = legH * Math.sin(kneeDeg * 0.5 * Math.PI / 180);
+                const dz = Math.sqrt(Math.max(0.0001, d * d - (hipY - 0.073) * (hipY - 0.073)));
+                return 0.335 - dz;
             };
             const seatTops = { A: seatTopFor(hA), B: seatTopFor(hB) };
             osuwariSeatOffsets = { A: seatTops.A - CHAIR_HEIGHT, B: seatTops.B - CHAIR_HEIGHT };
             osuwariSeatOffset = osuwariSeatOffsets.B;
-            const tallH = Math.max(0.8, Math.min(2.4, Math.max(hA, hB) * 0.01 / 1.039));
-            osuwariBenchZ = Math.max(-0.30, Math.min(-0.04, 0.22 - 0.221 * tallH));
+            const bzAvg = (benchZFor(hA, 125) + benchZFor(hB, 125)) / 2;
+            osuwariBenchZ = Math.max(-0.30, Math.min(0.02, Math.max(bzAvg, benchZFor(hB, 140))));
             const cushionMat = new THREE.MeshPhongMaterial({ color: 0x1e1e20, shininess: 38 });
             const benchWoodMat = new THREE.MeshPhongMaterial({ color: 0x17130f, shininess: 55 });
             const brassMat = new THREE.MeshPhongMaterial({ color: 0xb08d3e, shininess: 80 });
