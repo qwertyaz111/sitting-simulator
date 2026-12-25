@@ -362,8 +362,6 @@
 
     let audioCtx = null;
     let isPlayingMusic = false;
-    let particles = [];
-    let noteTextures = [];
 
     function init() {
         scene = new THREE.Scene();
@@ -387,7 +385,6 @@
 
         clock = new THREE.Clock();
         setupControls();
-        initNoteTextures();
 
         window.addEventListener('resize', onWindowResize);
         
@@ -461,46 +458,6 @@
         animate();
     }
 
-    function initNoteTextures() {
-        const notes = ['🎶', '🎵', '♩', '♪'];
-        notes.forEach(note => {
-            const canvas = document.createElement('canvas');
-            canvas.width = 64;
-            canvas.height = 64;
-            const ctx = canvas.getContext('2d');
-            ctx.font = '48px sans-serif';
-            ctx.fillStyle = '#ff9f43';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(note, 32, 32);
-            noteTextures.push(new THREE.CanvasTexture(canvas));
-        });
-    }
-
-    function spawnNoteParticle() {
-        if (noteTextures.length === 0) return;
-        const texture = noteTextures[Math.floor(Math.random() * noteTextures.length)];
-        const material = new THREE.SpriteMaterial({ map: texture, transparent: true, opacity: 0.9 });
-        const sprite = new THREE.Sprite(material);
-        
-        sprite.position.set(
-            (Math.random() - 0.5) * 1.2,
-            PIANO_HEIGHT + 0.1,
-            -0.1 + (Math.random() - 0.5) * 0.4
-        );
-        sprite.scale.set(0.15, 0.15, 1);
-        
-        stageGroup.add(sprite);
-        
-        particles.push({
-            sprite: sprite,
-            vx: (Math.random() - 0.5) * 0.01,
-            vy: 0.015 + Math.random() * 0.015,
-            vz: (Math.random() - 0.5) * 0.01,
-            life: 1.0,
-            decay: 0.008 + Math.random() * 0.008
-        });
-    }
 
     // 軍隊行進曲: フランツ・シューベルト「3つの軍隊行進曲」D.733 Op.51 第1番 (ニ長調)
     // 原曲のピアノ連弾 (1台4手) 譜そのまま。Mutopia Project #1545
@@ -1596,12 +1553,6 @@
                     playSynthNote(freq, len * spb, vol, type, nextStepTime);
                 }
             });
-            if (document.getElementById('sittingMode').value === 'piano' && nextStepTime - audioCtx.currentTime < 0.05) {
-                const numParticles = current.dur > 1 ? 2 : 1;
-                for (let i = 0; i < numParticles; i++) {
-                    spawnNoteParticle();
-                }
-            }
             nextStepBeat += current.dur;
             nextStepTime = musicStartCtxTime + empBeatToSec(nextStepBeat);
             nextStepIndex++;
@@ -2996,34 +2947,83 @@
             place(leg.thigh, hip, knee, new THREE.Vector3(0, 0, 1));
             place(leg.shin, knee, ankle, new THREE.Vector3(0, -1, 0));
         };
+        // 脛先底面が指定の面に触れる足首の高さ (ワールドy) を解く。
+        // 固定値だと底面の傾きで角が浮くため (B146cmで右足約8.6mm、
+        // 足台の足約6.2mm)。surface(c0, c1) は底面の両角 (c0=奏者側、
+        // c1=ピアノ側) から [底面の高さ, 面の高さ] を返す。
+        group.solveAnkleYForContact = (legIndex, personX, personZ, floorY,
+                                       worldX, worldZ, surface, initialY) => {
+            const leg = group.legs[legIndex];
+            let wy = initialY;
+            for (let i = 0; i < 8; i++) {
+                const hip = new THREE.Vector3(leg.x, leg.hipY, 0);
+                const ankle = new THREE.Vector3(worldX - personX,
+                                                floorY + wy,
+                                                worldZ - personZ);
+                const mid = hip.clone().add(ankle).multiplyScalar(0.5);
+                const d = ankle.clone().sub(hip);
+                const dist = Math.min(d.length(), (thighLen + shinLen) * 0.999);
+                const hgt = Math.sqrt(Math.max(0, thighLen * thighLen - (dist / 2) * (dist / 2)));
+                const perp = new THREE.Vector3(0, d.z, -d.y).normalize();
+                const knee = mid.addScaledVector(perp, hgt);
+                const dir = ankle.clone().sub(knee).normalize();
+                const lenYZ = Math.hypot(dir.y, dir.z) || 1;
+                const dy = dir.y / lenYZ, dz = dir.z / lenYZ;
+                const halfW = torsoW * 0.2; // 脛ボックス幅 torsoW*0.4 の半分
+                const c0 = { y: wy - halfW * dz, z: worldZ + halfW * dy };
+                const c1 = { y: wy + halfW * dz, z: worldZ - halfW * dy };
+                const s = surface(c0, c1);
+                wy -= (s[0] - s[1] + 0.001); // 1mm沈めて接触を見せる
+            }
+            return wy;
+        };
         group.posePedalLeg = (personX, personZ, floorY, amount) => {
             if (osuwariAux.B.enabled) {
-                // 補助ペダルのパッド上に右足を乗せ、踏み下がり (約1.2cm) に
-                // 追従する。待機時も足は離れない (二重奏と同じ)。
-                group.poseLegTo(0, personX, personZ, floorY,
-                                -0.06, osuwariAux.B.height + 0.062 - 0.012 * amount, 0.30);
+                // 補助ペダルのパッド上に右足を乗せる。底面のピアノ側の角が
+                // パッド上面 (pivot y=台+0.058、z=0.425、上面 local y=0.007、
+                // 回転 -0.09*amount) に触れる高さを解くので、踏み込み中も
+                // パッドの沈みに追従して離れない。待機時も足は離れない。
+                const H = osuwariAux.B.height;
+                const rot = -0.09 * amount;
+                const pivotY = H + 0.058;
+                const padBackZ = 0.425 + 0.007 * Math.sin(rot) - 0.095 * Math.cos(rot);
+                const wy = group.solveAnkleYForContact(
+                    0, personX, personZ, floorY, -0.06, 0.30,
+                    (c0, c1) => {
+                        const contactZ = Math.min(c1.z, padBackZ);
+                        const faceY = c0.y + (c1.y - c0.y) * (contactZ - c0.z) / (c1.z - c0.z);
+                        const topY = pivotY + 0.007 * Math.cos(rot)
+                            - Math.tan(rot) * (contactZ - 0.425 - 0.007 * Math.sin(rot));
+                        return [faceY, topY];
+                    },
+                    H + 0.062 - 0.012 * amount);
+                group.poseLegTo(0, personX, personZ, floorY, -0.06, wy, 0.30);
             } else {
                 group.poseLegTo(0, personX, personZ, floorY,
                                 -0.06, 0.073 - 0.015 * amount, 0.335);
             }
         };
         // 足台の上に足を置く: Aは両足、Bは左足 (右足は補助ペダル)。
-        // 足首は天板の上 (台の高さ+3.6cm、z=0.27。二重奏の左足と同じ)。
+        // 脛先底面の最下点が天板 (y=台+0.018) に触れる高さを解く。
         group.poseFootrestLegs = (personX, personZ, floorY) => {
             const aux = osuwariAux[role];
             if (!aux.enabled) return;
+            const footrestY = (legIndex, footX) => group.solveAnkleYForContact(
+                legIndex, personX, personZ, floorY, footX, 0.27,
+                (c0, c1) => [c0.y, aux.height + 0.018],
+                aux.height + 0.036);
             if (role === 'A') {
                 group.legs.forEach((leg, i) => {
                     // 台の天板からはみ出さない範囲に足を収める
                     const footX = Math.max(aux.centerX - 0.172,
                                   Math.min(aux.centerX + 0.172, personX + leg.x));
                     group.poseLegTo(i, personX, personZ, floorY,
-                                    footX, aux.height + 0.036, 0.27);
+                                    footX, footrestY(i, footX), 0.27);
                 });
             } else {
                 // 左足は台の上、ペダルの左隣に置く
                 group.poseLegTo(1, personX, personZ, floorY,
-                                0.18, aux.height + 0.036, 0.27);
+                                0.18, footrestY(1, 0.18), 0.27);
             }
         };
         // ピアノ以外は従来の座り方 (太もも水平・脛垂直) のまま
@@ -3294,20 +3294,6 @@
     
     }
 
-        for (let i = particles.length - 1; i >= 0; i--) {
-            const p = particles[i];
-            p.sprite.position.x += p.vx;
-            p.sprite.position.y += p.vy;
-            p.sprite.position.z += p.vz;
-            p.life -= p.decay;
-            p.sprite.material.opacity = p.life;
-            
-            if (p.life <= 0 || document.getElementById('sittingMode').value !== 'piano') {
-                stageGroup.remove(p.sprite);
-                p.sprite.material.dispose();
-                particles.splice(i, 1);
-            }
-        }
 
         // ピアノ連弾: 腕の動きは二重奏試作の運指計画ベース (手の中心+lean、レガート時手首静か、
         // スタッカート跳ね、跳躍arc、待機時は鍵盤上で待つ) をA・B両方へ移植。
