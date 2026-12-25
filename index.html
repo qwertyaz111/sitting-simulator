@@ -1912,7 +1912,25 @@
         // (右足をペダル足首 world z=0.335・高さ約0.073m に置いて膝内角約125度)
         // の平均を基本にし、Bのペダル足が届く範囲 (膝内角140度まで) より
         // 後ろへは下げない。背が高い二人ほど後ろへ、低い二人ほど前へ寄る。
-        function createPianoBench(x, z) {
+        
+    // グランドピアノのペダル造形 (Polyfork) をアップライト・補助ペダルにも使う
+    const POLYFORK_PEDAL_PART = {name:'pedal',mat:1,p:'8P6A/8D+EAHg/zAH8P7g/zAH8P6A/8D+EAGA/8D+EAHg/zAH8P7g/zAHEAHQADAH8P7QADAH8P7g/zAHEAHg/zAHEAHQADAH8P7QADAHEAGAAMD+8P6AAMD+8P7QADAHEAHQADAHEAGAAMD+8P7QADAH8P6AAMD+8P6A/8D+EAHQADAHEAGA/8D+EAGAAMD+8P6A/8D+8P7g/zAH8P7QADAHEAGA/8D+EAHQADAHEAHg/zAH',c:'1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj1msj'};
+    let polyforkPedalGeo = null;
+    function polyforkPianoMesh(name) {
+        if (!polyforkPedalGeo) {
+            const dec = s => { const b = atob(s), u = new Uint8Array(b.length); for (let k = 0; k < b.length; k++) u[k] = b.charCodeAt(k); return u; };
+            const pi = new Int16Array(dec(POLYFORK_PEDAL_PART.p).buffer);
+            const pos = new Float32Array(pi.length);
+            for (let k = 0; k < pi.length; k++) pos[k] = pi[k] / 16000;
+            polyforkPedalGeo = new THREE.BufferGeometry();
+            polyforkPedalGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+            polyforkPedalGeo.computeVertexNormals();
+        }
+        return new THREE.Mesh(polyforkPedalGeo,
+            new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 }));
+    }
+
+    function createPianoBench(x, z) {
             // 足台がある側は座面を1.5cm下げる (二重奏の構え最適化と同じ)
             const seatTopFor = (hCm, who) => {
                 const h = Math.max(0.8, Math.min(2.4, hCm * 0.01 / 1.039));
@@ -1970,7 +1988,7 @@
             }
             osuwariBenchZ = Math.max(-0.30, Math.min(0.02, benchZ));
             const cushionMat = new THREE.MeshPhongMaterial({ color: 0x1e1e20, shininess: 38 });
-            const benchWoodMat = new THREE.MeshPhongMaterial({ color: 0x17130f, shininess: 55 });
+            const benchWoodMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // ピアノ本体と同じ色・艶
             const brassMat = new THREE.MeshPhongMaterial({ color: 0xb08d3e, shininess: 80 });
             const mechMat = new THREE.MeshPhongMaterial({ color: 0x3a3f44, shininess: 80 });
             const frameTopY = 0.315; // 幕板・台枠の上面 (固定)
@@ -1991,7 +2009,7 @@
                 leg.rotateY(Math.PI / 4);
                 bench.add(leg);
                 const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.022, 0.010, 14),
-                    new THREE.MeshPhongMaterial({ color: 0x0d0d0d }));
+                    new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 })); // ピアノ本体と同じ色・艶
                 pad.position.set(bottom.x, 0.006, bottom.z);
                 bench.add(pad);
             });
@@ -2305,7 +2323,7 @@
             // 一点だけ本体に接し、天板は閉じたまま。鍵盤前端z=0.20・
             // 白鍵上面PIANO_HEIGHTで既存88鍵と手の位置に一致する。
             const piano = new THREE.Group(); // 既存88鍵と赤フェルト用
-            const blackPianoMat = new THREE.MeshPhongMaterial({ color: 0x17181a, shininess: 62 });
+            const blackPianoMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // グランドピアノ本体と同じ色・艶
             const whiteKeyMat = new THREE.MeshPhongMaterial({ color: 0xf5f2ea, shininess: 55 });
             const blackKeyMat = new THREE.MeshPhongMaterial({ color: 0x0f1013, shininess: 78 }); // 黒鍵は僅かに濃く艶あり
             // 本体寸法: 横幅1.55m (天板左右端)・高さ1.31m (天板上端)・奥行0.61m
@@ -2313,7 +2331,7 @@
             // 鍵盤上面の高さ・鍵盤と手の位置は従来のまま。天板・飾り枠・
             // 下前板・トゥブロック・キャスター)。鍵盤1.227m+両側チーク。
             const upright = new THREE.Group();
-            const innerPianoMat = new THREE.MeshPhongMaterial({ color: 0x101114, shininess: 25 }); // 凹み・スリットだけ僅かに暗く
+            const innerPianoMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // 本体と同じ色・艶
             const addPianoBox = (w, h, d, x, y, z, mat) => {
                 const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat || blackPianoMat);
                 m.position.set(x, y, z);
@@ -2402,8 +2420,8 @@
                 });
             });
             // 上前板・下前板とも飾り枠・内板の模様を付けず、平らな面にする
-            const keybed = new THREE.Mesh(new THREE.BoxGeometry(1.520, 0.055, 0.270), blackPianoMat); // 側面x=±0.760で側板・チークと面一
-            keybed.position.set(0, PIANO_HEIGHT - 0.0495, 0.120); // 上面y=0.708、後端z=0.255は箱・側板へ差し込んで接続 (隙間を作らない)
+            const keybed = new THREE.Mesh(new THREE.BoxGeometry(1.520, 0.072, 0.270), blackPianoMat); // 側面x=±0.760で側板・チークと面一
+            keybed.position.set(0, 0.676, 0.120); // 上面y=0.712・下面y=0.640でグランドのキーベッドと高さを揃える、後端z=0.255は箱・側板へ差し込んで接続 (隙間を作らない)
             upright.add(keybed);
             // 鍵盤棚の支え: 両端の前脚。細い棒+横桟の額縁形をやめ、トゥブロック・
             // 外側面がチーク・側板と面一になる位置に置いた、少しテーパーの柱にする。
@@ -2442,7 +2460,7 @@
             // (z=-0.015)。白鍵前端 (z=0) はその15mm奥で、段差は意図的に見える。
             // 下面は鍵盤棚上面と同値にして隙間の線を作らず、外側面は鍵盤棚側面と
             // 面一 (x=±0.760) で同じ黒のため側面が一枚に見える。
-            const cheekMat = new THREE.MeshPhongMaterial({ color: 0x17181a, shininess: 62, side: THREE.DoubleSide });
+            const cheekMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42, side: THREE.DoubleSide }); // 本体・グランドピアノと同じ色・艶
             const addCheekBlock = sx => {
                 const yBot = (PIANO_HEIGHT - 0.0495) + 0.0275 - 0.002; // 鍵盤棚へ2mm差し込んで接続
                 const zRear = 0.255, zFront = -0.015, R = 0.048;
@@ -2658,17 +2676,12 @@
                 slot.position.set(x, 0.070, 0.459); // 台座前面から1mmだけ出す暗い出口 (下端y=0.0525で底面より下へ出さない)
                 lyre.add(slot);
                 const pivot = new THREE.Group();
-                pivot.position.set(x, 0.068, 0.47); // 付け根は台座の中
-                // ペダルは水平に。レバー後端は台座・下前板の中まで差し込んで
-                // 本体にくっつけ、前に出るのは台座前面 (z=0.455) から約10cm
-                // レバーと踏み面は上面 (y=0.065) と厚みを揃え、レバーを踏み面の
-                // 後端 (local z=-0.070) で止めて、重なりによる段差を作らない
-                const lever = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.014, 0.095), brassMat);
-                lever.position.set(0, -0.010, -0.0225);
-                pivot.add(lever);
-                const toePad = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.014, 0.045), brassMat);
-                toePad.position.set(0, -0.010, -0.0925);
-                pivot.add(toePad);
+                pivot.position.set(x, 0.066, 0.47); // 付け根は台座の中、高さはグランドと同じ
+                // ペダルそのものはグランドピアノの造形を移植し、つま先が奏者側 (-z) を向くよう反転する。つま先z≈0.355。
+            const pedalMesh = polyforkPianoMesh('pedal');
+            pedalMesh.rotation.y = Math.PI;
+            pedalMesh.material = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
+            pivot.add(pedalMesh);
                 pivot.rotation.x = 0; // 水平
                 lyre.add(pivot);
                 if (x === -0.06) osuwariSustainPedal = pivot;
@@ -2683,7 +2696,7 @@
             // (連弾ではペダル担当はひとりのため)。
             const createAuxFootrest = (centerX, H, withPedals) => {
                 const aux = new THREE.Group();
-                const auxWood = new THREE.MeshPhongMaterial({ color: 0x1d1d20, shininess: 35 });
+                const auxWood = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // ピアノ本体と同じ色・艶
                 const auxDark = new THREE.MeshPhongMaterial({ color: 0x101012, shininess: 20 });
                 // いつものペダルの真鍮 (アップライトのペダルと同じ)
                 const auxBrass = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
@@ -2725,13 +2738,11 @@
                         // 縦板前面のペダル出口 (暗いスリット)
                         addAuxBox(0.040, 0.052, 0.006, px, topY + 0.037, 0.403, auxDark);
                         const pivot = new THREE.Group();
-                        pivot.position.set(px, topY + 0.040, 0.425);
-                        const lever = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.009, 0.145), auxBrass);
-                        lever.position.set(0, 0, -0.068);
-                        pivot.add(lever);
-                        const toePad = new THREE.Mesh(new THREE.BoxGeometry(0.050, 0.012, 0.070), auxBrass);
-                        toePad.position.set(0, 0.001, -0.130);
-                        pivot.add(toePad);
+                        pivot.position.set(px, topY + 0.034, 0.425);
+                        const pedalMesh = polyforkPianoMesh('pedal');
+                        pedalMesh.rotation.y = Math.PI;
+                        pedalMesh.material = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
+                        pivot.add(pedalMesh);
                         aux.add(pivot);
                         // パッドの下近くの押し棒: 天板へ入り、踏むと下がる。
                         const push = new THREE.Mesh(
