@@ -3454,13 +3454,16 @@
                             0.010 * weight);
                         const handHalf = person.userData.torsoW * 0.15;
                         const hk = person.userData.height / 1.715;
+                        // 手の浮き沈みは各自の身長に比例させる。固定cmのままだと低い身長で腕に対して
+                        // 相対的に大きく、音ごとに跳ねるスタッカートっぽい動きに見えるため (126cmで約0.6倍)
+                        const motionK = Math.min(1, Math.pow(hk, 1.5));
                         const quiet = 1 - 0.7 * hs.legato;
                         const depthZ = PIANO_HAND_Z_WHITE + (PIANO_HAND_Z_BLACK - PIANO_HAND_Z_WHITE) * hs.black;
                         // 高さの基準だけお座りの前腕の厚み (handHalf) に合わせ、動きの量は二重奏通り。
                         // 奥行きも二重奏と同じく鍵の接触点から手前へ少し引く。
                         const wantY = PIANO_HEIGHT + handHalf + 0.002
-                            + (0.026 * lift - 0.016 * dip) * quiet
-                            + 0.016 * hs.staccato + hs.arc + 0.008 * hs.black;
+                            + ((0.026 * lift - 0.016 * dip) * quiet
+                            + 0.016 * hs.staccato + hs.arc) * motionK + 0.008 * hs.black;
                         const wantW = new THREE.Vector3(
                             -(hs.centre + 0.30 * hs.lean * Math.min(1, Math.abs(hs.lean))) * OSUWARI_PIANO_WHITE_W,
                             wantY, depthZ - 0.020 * hk);
