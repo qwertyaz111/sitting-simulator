@@ -1696,7 +1696,7 @@
     let osuwariKeyMeshes = {};   // midi -> {group, black, baseY, angle} group原点=鍵の支点
     let osuwariKeyPress = {};
     let osuwariSustainPedal = null;
-    let osuwariAuxPedalPivot = null, osuwariAuxPedalLink = null, osuwariAuxPedalPush = null; // 補助ペダル (二重奏から移植)
+    let osuwariAuxPedalPivot = null, osuwariAuxPedalLink = null; // 補助ペダル (二重奏から移植)
     // 補助ペダル付き足台 (ペダルエクステンダー): 二重奏シミュレーターの
     // 仕様そのまま。身長150cm未満で自動で付き、台の高さは
     // auxH = 7.5cm + (150-身長cm)*0.45cm (上限21cm。146cmで9.3cm、
@@ -1736,13 +1736,8 @@
             osuwariSustainPedal.rotation.x = -0.16 * pedalAmt; // アップライトのペダルはつま先が-z側
         }
         // 補助ペダルは元のサステインペダルと連動する (二重奏と同じ沈み込み:
-        // 回転0.09rad、つま先先端で約1.48cm。押し棒と連結棒も一緒に下がる)
+        // 回転0.09rad、つま先先端で約1.48cm。連結棒も一緒に下がる)
         if (osuwariAuxPedalPivot) osuwariAuxPedalPivot.rotation.x = -0.09 * pedalAmt;
-        if (osuwariAuxPedalPush) {
-            osuwariAuxPedalPush.position.y = osuwariAuxPedalPush.userData.baseY - 0.008 * pedalAmt;
-            const pf = osuwariAuxPedalPush.userData.foot;
-            if (pf) pf.position.y = pf.userData.baseY - 0.008 * pedalAmt;
-        }
         if (osuwariAuxPedalLink) {
             osuwariAuxPedalLink.position.y = osuwariAuxPedalLink.userData.baseY - 0.012 * pedalAmt;
             const lf = osuwariAuxPedalLink.userData.foot;
@@ -1893,7 +1888,7 @@
         // 台の中心は元のペダル3本 (x=-0.06/0/0.06) を覆う x=0.03。
         // Aはペダルのない足台だけを自分の真下に置く。Bの台もある時は
         // ぶつからないよう、Bの台の左端 (x=-0.1875) にくっつけて並べる。
-        osuwariAuxPedalPivot = null; osuwariAuxPedalLink = null; osuwariAuxPedalPush = null;
+        osuwariAuxPedalPivot = null; osuwariAuxPedalLink = null;
         if (mode === 'piano') {
             const auxA = osuwariAuxForHeight(hA), auxB = osuwariAuxForHeight(hB);
             const safeDistPiano = Math.max(optimalDist('piano', torsoWA, torsoWB), bodyMinDist, 0.35);
@@ -2710,7 +2705,6 @@
                 // いつものペダルの真鍮 (アップライトのペダルと同じ)
                 const auxBrass = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
                 const auxSteel = new THREE.MeshPhongMaterial({ color: 0x3a3f44, shininess: 80 });
-                const auxRubber = new THREE.MeshPhongMaterial({ color: 0x0d0d0d, shininess: 12 });
                 const auxFelt = new THREE.MeshPhongMaterial({ color: 0x8e2432, shininess: 8 });
                 const addAuxBox = (w, h, d, x, y, z, mat) => {
                     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -2741,8 +2735,8 @@
                 });
                 if (withPedals) {
                     // 補助ペダル3本: 縦板に取り付けられ、真鍮レバーが奏者側へ生え、
-                    // つま先パッドは手前側 (z≈0.295) にある。パッドの下近くの押し棒が
-                    // 踏み込みで下がる。サステイン側 (x=-0.06) だけが和声で動く。
+                    // つま先パッドは手前側 (z≈0.310) にある。
+                    // サステイン側 (x=-0.06) だけが和声で動く。
                     [-0.06, 0, 0.06].forEach(px => {
                         // 縦板前面のペダル出口 (暗いスリット)
                         addAuxBox(0.040, 0.052, 0.006, px, topY + 0.037, 0.403, auxDark);
@@ -2753,21 +2747,8 @@
                         pedalMesh.material = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
                         pivot.add(pedalMesh);
                         aux.add(pivot);
-                        // パッドの下近くの押し棒: 天板へ入り、踏むと下がる。
-                        const push = new THREE.Mesh(
-                            new THREE.CylinderGeometry(0.007, 0.007, 0.040, 12), auxSteel);
-                        push.position.set(px, topY + 0.018, 0.335);
-                        push.userData.baseY = push.position.y;
-                        aux.add(push);
-                        const pushFoot = new THREE.Mesh(
-                            new THREE.CylinderGeometry(0.013, 0.015, 0.008, 14), auxRubber);
-                        pushFoot.position.set(px, topY + 0.002, 0.335);
-                        pushFoot.userData.baseY = pushFoot.position.y;
-                        aux.add(pushFoot);
                         if (px === -0.06) {
                             osuwariAuxPedalPivot = pivot;
-                            osuwariAuxPedalPush = push;
-                            osuwariAuxPedalPush.userData.foot = pushFoot;
                         }
                     });
                     // 連結棒: 箱の中を通って元のサステインペダルへ下りる棒。
