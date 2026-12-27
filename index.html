@@ -1158,8 +1158,11 @@
                 else pianoHandPos[key].lerp(goal, 0.12);
                 person.upperGroup.updateWorldMatrix(true, false);
                 const side = arm.anchor.position.x >= 0 ? 1 : -1;
+                // 連弾は脇を開けない: 肘は外・後ろへ張らず、体側近くで下へ逃がす。
+                // 内側の手 (A左手・B右手) は隣とぶつからないよう更に体側へ寄せる。
+                const inner = (pk === 'A' && hand === 'lh') || (pk === 'B' && hand === 'rh');
                 poseArmTo(arm, person.upperGroup.worldToLocal(pianoHandPos[key].clone()),
-                          new THREE.Vector3(side * 0.6, -0.3, -0.7));
+                          new THREE.Vector3(side * (inner ? 0.12 : 0.25), -0.85, -0.35), true);
             }
         }
     }
@@ -3065,7 +3068,7 @@
     }
 
     // 汎用2ボーンIK: 手先を指定位置 (bodyGroup内座標) へ。肘は後ろへ逃がす
-    function poseArmTo(arm, target, pole) {
+    function poseArmTo(arm, target, pole, stableRoll) {
         const S = arm.anchor.position;
         const d = new THREE.Vector3().subVectors(target, S);
         let D = d.length();
@@ -3079,12 +3082,37 @@
         w.addScaledVector(dir, -w.dot(dir));
         if (w.lengthSq() < 1e-6) w.set(0, 1, 0); else w.normalize();
         const u = dir.clone().multiplyScalar(Math.cos(angA)).addScaledVector(w, Math.sin(angA));
-        const gamma = Math.asin(Math.max(-1, Math.min(1, u.x)));
-        const theta = Math.atan2(-u.z, -u.y);
-        arm.anchor.rotation.set(theta, 0, gamma);
         const E = S.clone().addScaledVector(u, arm.upperLen);
         const T = S.clone().add(d);
         const f = new THREE.Vector3().subVectors(T, E).normalize();
+        if (stableRoll) {
+            // 連弾用: オイラー角 (theta/gamma) の組み立てだと、手が横へ大きく
+            // 移動した時に前腕のロールが決まらず、手先がくるっと回って見える。
+            // 骨の方向は従来通り IK の u / f のまま、回転だけ基底から組む:
+            // 上腕は幅方向を横へ、前腕は上面 (+z) を上へ寄せて掌を下に保つ。
+            const basisQuat = (dir, palmDown) => {
+                const y = dir.clone().negate();
+                let x, z;
+                if (palmDown) {
+                    z = new THREE.Vector3(0, 1, 0).addScaledVector(y, -y.y);
+                    if (z.lengthSq() < 1e-6) z.set(sideSign, 0, 0); else z.normalize();
+                    x = new THREE.Vector3().crossVectors(y, z);
+                } else {
+                    x = new THREE.Vector3(1, 0, 0).addScaledVector(y, -y.x);
+                    if (x.lengthSq() < 1e-6) x.set(0, 0, 1); else x.normalize();
+                    z = new THREE.Vector3().crossVectors(x, y);
+                }
+                return new THREE.Quaternion().setFromRotationMatrix(
+                    new THREE.Matrix4().makeBasis(x, y, z));
+            };
+            const qA = basisQuat(u, false);
+            arm.anchor.quaternion.copy(qA);
+            arm.elbow.quaternion.copy(qA.clone().invert().multiply(basisQuat(f, true)));
+            return;
+        }
+        const gamma = Math.asin(Math.max(-1, Math.min(1, u.x)));
+        const theta = Math.atan2(-u.z, -u.y);
+        arm.anchor.rotation.set(theta, 0, gamma);
         const invQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(theta, 0, gamma)).invert();
         const fl = f.clone().applyQuaternion(invQ);
         const gammaE = Math.asin(Math.max(-1, Math.min(1, fl.x)));
@@ -3094,12 +3122,16 @@
 
     // 両手を自分の太ももの上に置く
     // ピアノ用: 手を鍵盤の上へ。腕はまっすぐ平行でなく少し外へ開く
+    // 肩アンカーは胴体の外側 (0.6)・肩の少し下 (-0.15) だと、上腕ボックスの
+    // 上端が肩の角から離れて隙間が見える (造形は変えず配置だけで直す)。
+    // 連弾ではアンカーを少し内・上 (0.54 / -0.06) に置き、腕の付け根を
+    // 肩の角へ食い込ませる。肘 pole・手の目標位置は従来通り。
     function resetShoulderAnchors(person) {
         const torsoH = person.userData.height * 0.37;
         person.arms.forEach((arm, i) => {
             const side = i === 0 ? -1 : 1;
-            arm.anchor.position.set(side * person.userData.torsoW * 0.6,
-                                    torsoH - person.userData.torsoW * 0.15, 0);
+            arm.anchor.position.set(side * person.userData.torsoW * 0.54,
+                                    torsoH - person.userData.torsoW * 0.06, 0);
         });
     }
     function resetPianoPose(person) {
@@ -3122,9 +3154,12 @@
             const want = new THREE.Vector3(side * person.userData.torsoW * 0.72, PIANO_HEIGHT + handHalf + 0.002 - CHAIR_HEIGHT - person.position.y, PIANO_HAND_Z_WHITE - person.position.z);
             const d = want.sub(S);
             const dist = Math.min(d.length(), arm.totalLen * 0.97);
-            // 肘は外へ張らず、下・後ろへ自然に逃がす
+            // 連弾は脇を開けない: 肘は外へ張らず体側近くで下へ逃がす。
+            // 内側の腕 (Aは左腕・Bは右腕) は隣とぶつからないよう更に体側へ寄せる。
+            const inner = (person.userData.role === 'A' && i === 1)
+                || (person.userData.role === 'B' && i === 0);
             poseArmTo(arm, S.clone().addScaledVector(d.normalize(), dist),
-                      new THREE.Vector3(side * 0.25, -0.30, -0.85));
+                      new THREE.Vector3(side * (inner ? 0.12 : 0.25), -0.85, -0.35), true);
         });
     }
 
@@ -3438,8 +3473,8 @@
                         const sideS0 = arm === person.arms[0] ? -1 : 1;
                         const torsoH = person.userData.height * 0.37;
                         arm.anchor.position.set(
-                            sideS0 * (person.userData.torsoW * 0.6 + 0.012 * weight + 0.006 * en),
-                            torsoH - person.userData.torsoW * 0.15 - 0.016 * weight - 0.006 * dip,
+                            sideS0 * (person.userData.torsoW * 0.54 + 0.012 * weight + 0.006 * en),
+                            torsoH - person.userData.torsoW * 0.06 - 0.016 * weight - 0.006 * dip,
                             0.010 * weight);
                         const handHalf = person.userData.torsoW * 0.15;
                         const hk = person.userData.height / 1.715;
@@ -3480,13 +3515,20 @@
                         const sideS = S.x >= 0 ? 1 : -1;
                         const inwardRaw = ((S.x - target.x) * sideS) / 0.24;
                         const inward = Math.max(0, Math.min(1, inwardRaw));
+                        // 連弾は脇を開けない (二重奏ピアノから移植した従来式は、手が中心へ
+                        // 寄るほど肘が外へ逃げて脇が開くため、連弾側だけ締める)。
+                        // 肘は体側近くで下へ逃がし、内側の手 (A左手・B右手) は更に寄せる。
+                        // 手の目標位置は従来通りで、変えるのは肘の逃げ方向だけ。
+                        const inner = (pk === 'A' && hand === 'lh') || (pk === 'B' && hand === 'rh');
                         const pole = new THREE.Vector3(
-                            sideS * (0.45 + 0.55 * reach + 0.55 * inward + 0.18 * en),
-                            -0.30 - 0.28 * dip + 0.38 * lift,
-                            -0.70 + 0.55 * inward - 0.12 * wristAccent);
+                            sideS * (inner
+                                ? 0.10 + 0.18 * reach + 0.10 * inward + 0.05 * en
+                                : 0.22 + 0.28 * reach + 0.18 * inward + 0.06 * en),
+                            -0.85 - 0.20 * dip + 0.25 * lift,
+                            -0.35 + 0.30 * inward - 0.08 * wristAccent);
                         const dc = Math.max(0, Math.min(1, (inwardRaw - 0.9) / 0.6));
-                        if (dc > 0) pole.lerp(new THREE.Vector3(sideS * 0.35, 0.45, 1.0), dc);
-                        poseArmTo(arm, target, pole);
+                        if (dc > 0) pole.lerp(new THREE.Vector3(sideS * 0.12, 0.10, 0.85), dc);
+                        poseArmTo(arm, target, pole, true);
                     });
 
                     perf.accent *= Math.pow(0.93, empDtF);
